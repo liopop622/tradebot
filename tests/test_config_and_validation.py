@@ -36,7 +36,7 @@ def test_parameter_stability(random_candles):
 def test_walk_forward(random_candles):
     wf = walk_forward(random_candles, "volatility_breakout", {"k": [0.3, 0.5, 0.7]}, 1_000_000, CostModel(), RiskRules(),
                       train_bars=300, test_bars=100)
-    assert len(wf["folds"]) == 5
+    assert len(wf["folds"]) == 4  # 워밍업 1개 뒤부터 학습 300 + 검증 100씩
     assert all(f["test_trades"] > 0 for f in wf["folds"])
     assert wf["trades"] == sum(f["test_trades"] for f in wf["folds"])
 
@@ -85,3 +85,18 @@ def test_cli_risk_overrides_and_list(random_candles, tmp_path, capsys):
     assert "손절 5.0% · 추적손절 10.0%" in out and "투자비중 50%" in out
     main(["backtest", "--config", "config/bots.example.yaml", "--list-bots"])
     assert '"BTC_MA"' in capsys.readouterr().out
+
+
+def test_walk_forward_trains_on_full_window(random_candles):
+    """워밍업이 긴 전략도 학습 구간 전체(train_bars)를 평가한다."""
+    from tradebot.backtest import walk_forward
+    wf = walk_forward(random_candles, "ma_cross", {"long": [60, 120]}, 1_000_000, CostModel(), RiskRules(),
+                      train_bars=300, test_bars=100, min_train_trades=1)
+    first = wf["folds"][0]["test_start"]
+    assert first == random_candles.index[120 + 300]
+
+
+def test_max_warmup_covers_perturbations():
+    from tradebot.backtest.validation import max_warmup
+    assert max_warmup("rsi", {"period": 14}) == 17 * 20 + 1
+    assert max_warmup("ma_cross", {}, grid={"long": [50, 150]}) == 150

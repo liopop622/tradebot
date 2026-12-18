@@ -26,6 +26,27 @@ def _perturbable(params: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def perturbations(params: dict[str, Any], pct: float) -> list[dict[str, Any]]:
+    """파라미터를 하나씩 -pct%, +pct% 바꾼 조합 목록."""
+    out = []
+    for key, value in _perturbable(params).items():
+        for sign in (-1, 1):
+            new = value * (1 + sign * pct / 100)
+            out.append({**params, key: round(new) if isinstance(value, int) else new})
+    return out
+
+
+def max_warmup(strategy_name: str, params: dict[str, Any], *, pct: float = 20.0,
+               grid: dict[str, list[Any]] | None = None) -> int:
+    """기본·안정성 시험·워크포워드 조합 중 가장 긴 워밍업 (데이터를 미리 받을 양 계산용)."""
+    base = create_strategy(strategy_name, params).params
+    cands = [base, *perturbations(base, pct)]
+    if grid:
+        keys = list(grid)
+        cands += [{**base, **dict(zip(keys, v))} for v in itertools.product(*grid.values())]
+    return max(create_strategy(strategy_name, c).warmup for c in cands)
+
+
 def parameter_stability(
     candles: pd.DataFrame,
     strategy_name: str,
@@ -41,14 +62,11 @@ def parameter_stability(
     """주요 파라미터를 하나씩 -pct%, +pct% 바꿔 돌린 결과. passed = 모든 경우 기대값 > 0."""
     base = {**create_strategy(strategy_name, params).params}
     rows = []
-    for key, value in _perturbable(base).items():
-        for sign in (-1, 1):
-            new = value * (1 + sign * pct / 100)
-            new = round(new) if isinstance(value, int) else new
-            p = {**base, key: new}
-            res = run_backtest(candles, create_strategy(strategy_name, p), capital, cost, risk, interval=interval, start=start)
-            m = compute_metrics(res)
-            rows.append({"param": key, "value": new, "expectancy_pct": m["expectancy_pct"], "profit_factor": m["profit_factor"]})
+    for p in perturbations(base, pct):
+        key = next(k for k in p if p[k] != base[k])
+        res = run_backtest(candles, create_strategy(strategy_name, p), capital, cost, risk, interval=interval, start=start)
+        m = compute_metrics(res)
+        rows.append({"param": key, "value": p[key], "expectancy_pct": m["expectancy_pct"], "profit_factor": m["profit_factor"]})
     return {"rows": rows, "passed": bool(rows) and all(r["expectancy_pct"] > 0 for r in rows)}
 
 
@@ -71,22 +89,26 @@ def walk_forward(
     base_params = base_params or {}
     keys = list(grid)
     combos = [dict(zip(keys, vals)) for vals in itertools.product(*grid.values())] or [{}]
+    # 학습 구간마다 앞쪽에 지표 계산용 워밍업 캔들을 붙여, 학습 구간 전체가 평가되게 한다
+    warm = max(create_strategy(strategy_name, {**base_params, **c}).warmup for c in combos)
     folds = []
     test_trades: list[Trade] = []
-    pos = train_bars
+    pos = warm + train_bars
     while pos + test_bars <= len(candles):
-        train = candles.iloc[pos - train_bars : pos]
+        train = candles.iloc[pos - train_bars - warm : pos]
+        train_start = candles.index[pos - train_bars]
         best, best_score = None, float("-inf")
         for combo in combos:
             p = {**base_params, **combo}
-            m = compute_metrics(run_backtest(train, create_strategy(strategy_name, p), capital, cost, risk, interval=interval))
+            m = compute_metrics(run_backtest(train, create_strategy(strategy_name, p), capital, cost, risk,
+                                             interval=interval, start=train_start))
             if m["trades"] < min_train_trades:
                 continue
             if m["expectancy_pct"] > best_score:
                 best, best_score = p, m["expectancy_pct"]
         if best is not None:
             # 검증 구간: 워밍업용으로 앞 데이터를 붙이되 거래는 검증 구간 시작부터
-            window = candles.iloc[pos - train_bars : pos + test_bars]
+            window = candles.iloc[pos - train_bars - warm : pos + test_bars]
             res = run_backtest(window, create_strategy(strategy_name, best), capital, cost, risk,
                                interval=interval, start=candles.index[pos])
             m = compute_metrics(res)
