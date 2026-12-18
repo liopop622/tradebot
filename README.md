@@ -3,7 +3,7 @@
 업비트 자동거래 봇. 명세서는 [docs/SPEC.md](docs/SPEC.md).
 
 현재 들어 있는 것: 업비트 시세·캔들 조회와 CSV 저장, 전략 플러그인 구조, 봇별 설정, 전략 3개(변동성 돌파·이동평균 교차·RSI)와 공통 하락장 필터(`trend_ma`), 백테스트 엔진과 합격 판정.
-모의 거래(GitHub Actions, 매시간)도 돌아가는 중입니다.
+모의 거래(GitHub Actions, 매시간)도 돌아가는 중이고, 텔레그램 알림과 비상 정지(`/stop`)가 있습니다 ([설정 방법](docs/TELEGRAM.md)).
 아직 없는 것: 실제 주문 기능, 실시간 리스크 관리(F5), 거래 기록 DB(F6).
 
 ## 현재 결정 사항 (2026-12-18)
@@ -59,6 +59,7 @@ tradebot/
   backtest/validation.py  파라미터 안정성, 워크포워드
   bots/config.py          봇 설정 (YAML)
   paper.py                모의 거래 (가상 잔고, 매시간 실행)
+  telegram.py, control.py 텔레그램 알림, 명령, 비상 정지 스위치
   data/slippage.py        호가창으로 슬리피지 측정
   strategies/ma_cross.py, rsi_reversion.py   나머지 전략
 config/bots.example.yaml  백테스트 비교용 봇 7개 (합격 1개 ETH_MA_SAFE + 불합격 6개)
@@ -86,6 +87,11 @@ GitHub 에서 돌리기: Actions 탭 → backtest → Run workflow (PC 필요 �
 python -m tradebot paper run --config config/paper.yaml --state-dir state/paper   # 로컬에서 한 번 실행
 python -m tradebot paper summary --state-dir state/paper
 ```
+
+### 텔레그램 알림·비상 정지
+
+체결·오류·하루 요약을 텔레그램으로 받고, `/stop`·`/sellall`·`/resume`·`/status` 명령으로 모든 봇을 멈추거나 상태를 봅니다.
+설정 방법은 [docs/TELEGRAM.md](docs/TELEGRAM.md). 토큰은 GitHub Secrets 에만 넣습니다.
 
 ## 개발 규칙
 

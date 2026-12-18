@@ -8,6 +8,7 @@
    (진입 뒤에 시작된 캔들만 사용. 갭으로 넘어가면 그 캔들 시가에 체결).
 2. 전략 캔들(예: 일봉)이 새로 시작됐으면 확정된 캔들로 전략을 돌려, 지금 현재가로 매수·매도한다.
 3. 상태(state.json), 거래 기록(trades.csv), 하루 한 번 잔고 기록(equity.csv)을 저장한다.
+비상 정지 중(halted)에는 새 매수를 하지 않고, sell_all 이면 보유 코인을 현재가로 판다 (tradebot/control.py).
 수수료와 슬리피지는 백테스트와 같은 방식으로 반영한다.
 """
 
@@ -147,10 +148,13 @@ class PaperTrader:
                 stop, reason = trail, "trailing_stop"
         return stop, reason
 
-    def _check_stops(self, s: PaperState, now: datetime, report: RunReport) -> None:
+    def _check_stops(self, s: PaperState, now: datetime, report: RunReport, halted: bool = False) -> None:
         start = pd.Timestamp(s.last_hour) if s.last_hour else pd.Timestamp(now) - pd.Timedelta(hours=1)
         hours = fetch_candles(self.client, self.bot.market, "minute60", start.to_pydatetime(), now, now=now)
         hours = hours[hours.index > start] if s.last_hour else hours
+        if halted and s.pending_buy is not None:
+            s.pending_buy = s.pending_until = None
+            report.events.append("정지 중: 돌파 매수 대기 취소")
         for t, row in hours.iterrows():
             s.last_hour = _iso(t)
             if not s.in_position and s.pending_buy is not None:
@@ -173,7 +177,8 @@ class PaperTrader:
                 s.peak = max(s.peak, row["high"])
 
     # ------------------------------------------------------------ 전략
-    def _run_strategy(self, s: PaperState, now: datetime, price: float, report: RunReport) -> None:
+    def _run_strategy(self, s: PaperState, now: datetime, price: float, report: RunReport,
+                      halted: bool = False) -> None:
         step = INTERVAL_SECONDS[self.bot.interval]
         strategy = self.bot.build_strategy()
         candles = fetch_candles(self.client, self.bot.market, self.bot.interval,
@@ -198,6 +203,8 @@ class PaperTrader:
         for sig in strategy.on_bar(ctx):
             if sig.action is Action.SELL and s.in_position:
                 self._sell(s, price, now, sig.reason or "signal", report)
+            elif sig.action is Action.BUY and not s.in_position and halted:
+                report.events.append("정지 중: 매수 신호 무시")
             elif sig.action is Action.BUY and not s.in_position:
                 if sig.price is None or price >= sig.price:
                     self._buy(s, price, now, report)
@@ -208,14 +215,18 @@ class PaperTrader:
         s.last_bar = _iso(bar_start)
 
     # ------------------------------------------------------------ 한 번 실행
-    def run_once(self, now: datetime | None = None) -> RunReport:
+    def run_once(self, now: datetime | None = None, halted: bool = False, sell_all: bool = False) -> RunReport:
+        """halted: 비상 정지 (새 매수 안 함). sell_all: 정지 + 보유 코인 전량 매도."""
         now = now or datetime.now(timezone.utc)
+        halted = halted or sell_all
         s = load_state(self.state_path, self.bot, now)
         price = float(self.client.get_ticker(self.bot.market)[0]["trade_price"])
         report = RunReport(self.bot.name, price, 0.0, 0.0)
 
-        self._check_stops(s, now, report)
-        self._run_strategy(s, now, price, report)
+        self._check_stops(s, now, report, halted)
+        if sell_all and s.in_position:
+            self._sell(s, price, now, "kill_switch", report)
+        self._run_strategy(s, now, price, report, halted)
 
         equity = s.cash + s.qty * price
         report.equity, report.return_pct = equity, (equity / s.budget - 1) * 100
@@ -244,3 +255,82 @@ def summarize(state_dir: Path) -> str:
         lines.append(f"| {s.bot} | {s.started[:10]} | {eq:,.0f}원 | {(eq / s.budget - 1) * 100:+.2f}% | {len(t)}회 | "
                      f"{(wins / len(t) * 100 if len(t) else 0):.0f}% | {'예' if s.in_position else '아니오'} |")
     return "\n".join(lines)
+
+
+KST = timezone(timedelta(hours=9))
+
+
+def _load_states(state_dir: Path) -> list[PaperState]:
+    return [PaperState(**json.loads(p.read_text(encoding="utf-8"))) for p in sorted(Path(state_dir).glob("*.state.json"))]
+
+
+def status_text(state_dir: Path, prices: dict[str, float], markets: dict[str, str], control_label: str) -> str:
+    """텔레그램 /status 답장. prices: 코인 -> 현재가, markets: 봇 이름 -> 코인."""
+    lines = [f"📋 모의 거래 상태: {control_label}"]
+    states = _load_states(state_dir)
+    if not states:
+        lines.append("아직 실행 기록이 없습니다.")
+    for s in states:
+        price = prices.get(markets.get(s.bot, ""))
+        mark = price if price is not None else s.entry_price
+        equity = s.cash + s.qty * mark
+        lines.append(f"\n[{s.bot}] {markets.get(s.bot, '')}")
+        lines.append(f"평가 금액 {equity:,.0f}원 ({(equity / s.budget - 1) * 100:+.2f}%, 시작 {s.budget:,.0f}원)")
+        if s.in_position:
+            pnl = (mark / s.entry_price - 1) * 100 if s.entry_price else 0.0
+            lines.append(f"보유 중: 매수가 {s.entry_price:,.0f} → 현재 {mark:,.0f} ({pnl:+.2f}%)")
+        elif s.pending_buy:
+            lines.append(f"보유 없음, 돌파 매수 대기 {s.pending_buy:,.0f}")
+        else:
+            lines.append("보유 없음")
+        lines.append(f"완료한 거래 {s.trades}회")
+        if price is None:
+            lines.append("(현재가 조회 실패: 매수가 기준으로 계산)")
+    if states and states[0].last_hour:
+        last = pd.Timestamp(max(s.last_hour for s in states if s.last_hour)).tz_convert(KST)
+        lines.append(f"\n마지막 확인한 1시간봉: {last:%m-%d %H}시 (한국시간)")
+    return "\n".join(lines)
+
+
+def daily_summary(state_dir: Path, reports: list[RunReport], now: datetime, control_label: str) -> str:
+    """하루 손익 요약 (텔레그램). 어제 잔고 기록 대비 변화와 지난 24시간 거래를 보여 준다."""
+    state_dir = Path(state_dir)
+    equity = pd.read_csv(state_dir / "equity.csv") if (state_dir / "equity.csv").exists() else pd.DataFrame()
+    trades = pd.read_csv(state_dir / "trades.csv") if (state_dir / "trades.csv").exists() else pd.DataFrame()
+    since = pd.Timestamp(now) - pd.Timedelta(days=1)
+    lines = [f"📊 하루 요약 {now.astimezone(KST):%Y-%m-%d} (모의 거래, {control_label})"]
+    total, total_budget = 0.0, 0.0
+    states = {s.bot: s for s in _load_states(state_dir)}
+    for r in reports:
+        s = states.get(r.bot)
+        budget = s.budget if s else r.equity
+        total += r.equity
+        total_budget += budget
+        lines.append(f"\n[{r.bot}] 평가 {r.equity:,.0f}원 (누적 {r.return_pct:+.2f}%)")
+        rows = equity[equity["bot"] == r.bot] if not equity.empty else equity
+        if len(rows) >= 2:
+            prev = float(rows["equity"].iloc[-2])
+            lines.append(f"어제 대비 {r.equity - prev:+,.0f}원 ({(r.equity / prev - 1) * 100:+.2f}%)")
+        t = trades[(trades["bot"] == r.bot) & (pd.to_datetime(trades["exit_time"], utc=True) > since)] \
+            if not trades.empty else trades
+        if len(t):
+            lines.append(f"지난 24시간 매도 {len(t)}회, 실현 손익 {t['pnl'].sum():+,.0f}원")
+        if s is not None:
+            lines.append(f"보유 중 (매수가 {s.entry_price:,.0f})" if s.in_position else "보유 없음")
+    if len(reports) > 1 and total_budget:
+        lines.append(f"\n전체 {total:,.0f}원 ({(total / total_budget - 1) * 100:+.2f}%)")
+    return "\n".join(lines)
+
+
+def summary_due(state_dir: Path, now: datetime, hour_kst: int = 9) -> bool:
+    """오늘(한국시간) 요약을 아직 안 보냈고 hour_kst 시가 지났으면 True."""
+    path = Path(state_dir) / "notify.json"
+    last = json.loads(path.read_text(encoding="utf-8")).get("last_summary_date") if path.exists() else None
+    local = now.astimezone(KST)
+    return local.hour >= hour_kst and last != local.date().isoformat()
+
+
+def mark_summary_sent(state_dir: Path, now: datetime) -> None:
+    path = Path(state_dir) / "notify.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"last_summary_date": now.astimezone(KST).date().isoformat()}), encoding="utf-8")
