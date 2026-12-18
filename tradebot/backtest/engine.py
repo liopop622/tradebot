@@ -47,6 +47,8 @@ class Trade:
     exit_price: float | None = None
     proceeds: float | None = None  # 수수료 차감 후 회수 금액
     exit_reason: str = ""
+    fees: float = 0.0  # 매수·매도 수수료 합계 (원)
+    slippage_cost: float = 0.0  # 슬리피지로 불리하게 체결된 금액 합계 (원)
 
     @property
     def pnl(self) -> float:
@@ -105,7 +107,7 @@ def run_backtest(
         fee = amount * cost.fee_rate
         qty = (amount - fee) / price
         cash -= amount
-        open_trade = Trade(times[i], price, qty, amount)
+        open_trade = Trade(times[i], price, qty, amount, fees=fee, slippage_cost=qty * (price - raw_price))
         entry_bar = i
         entry_at_open = raw_price == o[i]
 
@@ -114,8 +116,11 @@ def run_backtest(
         assert open_trade is not None
         price = raw_price * (1 - cost.slippage)
         gross = open_trade.qty * price
-        proceeds = gross - gross * cost.fee_rate
+        fee = gross * cost.fee_rate
+        proceeds = gross - fee
         cash += proceeds
+        open_trade.fees += fee
+        open_trade.slippage_cost += open_trade.qty * (raw_price - price)
         open_trade.exit_time, open_trade.exit_price = times[i], price
         open_trade.proceeds, open_trade.exit_reason = proceeds, reason
         trades.append(open_trade)

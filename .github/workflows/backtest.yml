@@ -11,6 +11,9 @@ on:
       end:
         description: "종료일 (비우면 오늘)"
         default: ""
+      interval:
+        description: "캔들 단위 (비우면 설정값, 예: day, minute60, minute240)"
+        default: ""
       bots:
         description: "봇 이름 (공백으로 구분, 비우면 켜진 봇 전체)"
         default: ""
@@ -46,6 +49,7 @@ jobs:
           VALIDATE: ${{ inputs.validate }}
           REGIMES: ${{ inputs.regimes }}
           EXTRA: ${{ inputs.extra_args }}
+          INTERVAL: ${{ inputs.interval }}
         run: |
           cp config/bots.example.yaml config/bots.yaml
           bot_args=""
@@ -58,6 +62,7 @@ jobs:
             python -m tradebot backtest --config config/bots.yaml "$@" || rc=$?
             if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then echo "실행 오류 (종료 코드 $rc)"; exit "$rc"; fi
           }
+          if [ -n "$INTERVAL" ]; then EXTRA="$EXTRA --interval $INTERVAL"; fi
           val_args=""
           if [ "$VALIDATE" = "true" ]; then val_args="--validate"; fi
           {

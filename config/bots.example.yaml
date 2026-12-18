@@ -18,6 +18,9 @@ criteria:            # 백테스트 합격 조건 (docs/SPEC.md F4)
   min_trades: 30
   stability_pct: 20.0
 
+# 워크포워드: train_bars/test_bars 는 캔들 개수. min_train_trades 는 학습 구간에서 파라미터를
+# 고를 때 필요한 최소 거래 수 (거래가 드문 전략은 작게).
+
 bots:
   # ---- 변동성 돌파: 어제 움직인 폭의 k배 이상 오르면 사고 다음 날 시가에 판다
   - name: BTC_VB
@@ -43,7 +46,7 @@ bots:
     budget: 1000000
     strategy: {name: ma_cross, params: {short: 20, long: 60}}
     risk: {stop_loss_pct: 10}
-    walk_forward: {train_bars: 365, test_bars: 90, grid: {short: [10, 20, 30], long: [50, 60, 90, 120]}}
+    walk_forward: {train_bars: 365, test_bars: 90, grid: {short: [10, 20, 30], long: [50, 60, 90, 120]}, min_train_trades: 3}
 
   - name: ETH_MA
     market: KRW-ETH
@@ -51,7 +54,7 @@ bots:
     budget: 1000000
     strategy: {name: ma_cross, params: {short: 20, long: 60}}
     risk: {stop_loss_pct: 12}
-    walk_forward: {train_bars: 365, test_bars: 90, grid: {short: [10, 20, 30], long: [50, 60, 90, 120]}}
+    walk_forward: {train_bars: 365, test_bars: 90, grid: {short: [10, 20, 30], long: [50, 60, 90, 120]}, min_train_trades: 3}
 
   # ---- RSI 반등: 과매도(RSI < 30)에서 사고 과매수(RSI > 70)에서 판다
   - name: BTC_RSI
@@ -60,7 +63,7 @@ bots:
     budget: 1000000
     strategy: {name: rsi, params: {period: 14, buy_below: 30.0, sell_above: 70.0}}
     risk: {stop_loss_pct: 10}
-    walk_forward: {train_bars: 365, test_bars: 90, grid: {buy_below: [25.0, 30.0, 35.0], sell_above: [60.0, 70.0]}}
+    walk_forward: {train_bars: 365, test_bars: 90, grid: {buy_below: [25.0, 30.0, 35.0], sell_above: [60.0, 70.0]}, min_train_trades: 3}
 
   - name: ETH_RSI
     market: KRW-ETH
@@ -68,4 +71,4 @@ bots:
     budget: 1000000
     strategy: {name: rsi, params: {period: 14, buy_below: 30.0, sell_above: 70.0}}
     risk: {stop_loss_pct: 12}
-    walk_forward: {train_bars: 365, test_bars: 90, grid: {buy_below: [25.0, 30.0, 35.0], sell_above: [60.0, 70.0]}}
+    walk_forward: {train_bars: 365, test_bars: 90, grid: {buy_below: [25.0, 30.0, 35.0], sell_above: [60.0, 70.0]}, min_train_trades: 3}
