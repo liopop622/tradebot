@@ -1,0 +1,74 @@
+name: backtest
+
+# GitHub 서버에서 업비트 공개 시세로 백테스트를 돌린다 (API 키·주문 없음).
+# Actions 탭 → backtest → Run workflow 로 수동 실행.
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "시작일 (YYYY-MM-DD)"
+        default: "2021-01-01"
+      end:
+        description: "종료일 (비우면 오늘)"
+        default: ""
+      bots:
+        description: "봇 이름 (공백으로 구분, 비우면 켜진 봇 전체)"
+        default: "A B"
+      validate:
+        description: "파라미터 안정성·워크포워드 검증"
+        type: boolean
+        default: true
+      regimes:
+        description: "연도별(국면별) 결과도 실행"
+        type: boolean
+        default: true
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 업비트 접속 확인
+        run: python -m tradebot ticker KRW-BTC KRW-ETH
+      - name: 백테스트
+        env:
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          BOTS: ${{ inputs.bots }}
+          VALIDATE: ${{ inputs.validate }}
+          REGIMES: ${{ inputs.regimes }}
+        run: |
+          cp config/bots.example.yaml config/bots.yaml
+          bot_args=""
+          for b in $BOTS; do bot_args="$bot_args --bot $b"; done
+          end_args=""
+          if [ -n "$END" ]; then end_args="--end $END"; fi
+          val_args=""
+          if [ "$VALIDATE" = "true" ]; then val_args="--validate"; fi
+          {
+            echo "## 전체 기간 ($START ~ ${END:-오늘})"
+            echo '```'
+            python -m tradebot backtest --config config/bots.yaml --start "$START" $end_args $bot_args $val_args || true
+            echo '```'
+            if [ "$REGIMES" = "true" ]; then
+              y0=${START:0:4}; y1=$(date -u +%Y)
+              for y in $(seq "$y0" "$y1"); do
+                echo "## $y 년"
+                echo '```'
+                python -m tradebot backtest --config config/bots.yaml --start "$y-01-01" --end "$((y+1))-01-01" $bot_args || true
+                echo '```'
+              done
+            fi
+          } | tee result.md
+          cat result.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backtest-result
+          path: |
+            result.md
+            data/candles/
