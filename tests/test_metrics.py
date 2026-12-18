@@ -35,3 +35,9 @@ def test_no_losses_profit_factor_inf():
     idx = pd.date_range("2024-01-01", periods=2, freq="D", tz="UTC")
     res = BacktestResult([trade(100, 110)], pd.Series([100, 110.0], index=idx), 100.0, pd.Series([1, 1.0], index=idx))
     assert math.isinf(compute_metrics(res)["profit_factor"])
+
+
+def test_mdd_counts_loss_from_initial_capital():
+    idx = pd.date_range("2024-01-01", periods=3, freq="D", tz="UTC")
+    res = BacktestResult([], pd.Series([70, 80, 90.0], index=idx), 100.0, pd.Series([1, 1, 1.0], index=idx))
+    assert compute_metrics(res)["mdd_pct"] == pytest.approx(30)

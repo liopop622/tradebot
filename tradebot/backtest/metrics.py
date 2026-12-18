@@ -30,7 +30,8 @@ def compute_metrics(res: BacktestResult) -> dict[str, float]:
     gross_profit = sum(t.pnl for t in res.trades if t.pnl > 0)
     gross_loss = -sum(t.pnl for t in res.trades if t.pnl <= 0)
 
-    peak = eq.cummax()
+    # 첫 캔들부터 손실이 나도 MDD에 들어가도록 초기 자금을 최고점의 시작값으로 둔다
+    peak = eq.cummax().clip(lower=res.initial_capital)
     mdd = float(((peak - eq) / peak).max() * 100)
 
     bar_rets = eq.pct_change().dropna()
