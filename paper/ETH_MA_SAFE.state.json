@@ -1,0 +1,18 @@
+{
+  "bot": "ETH_MA_SAFE",
+  "budget": 100000.0,
+  "cash": 100000.0,
+  "started": "2026-12-18T05:37:02.240964+00:00",
+  "qty": 0.0,
+  "entry_price": 0.0,
+  "entry_time": null,
+  "cost": 0.0,
+  "fees": 0.0,
+  "slippage_cost": 0.0,
+  "peak": 0.0,
+  "last_hour": "2026-12-18T05:37:02.240964+00:00",
+  "last_bar": "2026-12-18T00:00:00+00:00",
+  "last_equity_date": "2026-12-18",
+  "bars_held": 0,
+  "trades": 0
+}
