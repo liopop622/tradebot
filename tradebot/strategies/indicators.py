@@ -13,6 +13,8 @@ def rsi(closes: pd.Series, period: int = 14) -> float:
     """Wilder 방식 RSI의 마지막 값. 데이터가 period+1개 미만이면 NaN."""
     if len(closes) < period + 1:
         return float("nan")
+    # Wilder 평균은 오래된 값의 영향이 지수적으로 줄어들므로 최근 구간만 써도 값이 같아진다 (속도용)
+    closes = closes.iloc[-(period * 20 + 1):]
     delta = closes.diff().dropna()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)

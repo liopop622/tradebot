@@ -53,6 +53,8 @@ def compute_metrics(res: BacktestResult) -> dict[str, float]:
         "sharpe": sharpe,
         "buy_hold_return_pct": (float(prices.iloc[-1]) / float(prices.iloc[0]) - 1) * 100,
         "final_equity": final,
+        "total_fees": sum(t.fees for t in res.trades),
+        "total_slippage": sum(t.slippage_cost for t in res.trades),
     }
 
 

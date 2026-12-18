@@ -55,3 +55,23 @@ def test_cli_overrides(random_candles, tmp_path, capsys):
     random_candles.to_csv(path)
     main(["backtest", "--csv", str(path), "--fee-rate", "0", "--slippage", "0", "--no-risk"])
     assert "수수료 0% · 슬리피지 0%" in capsys.readouterr().out
+
+
+def test_interval_override_scales_walk_forward():
+    from tradebot.cli import _with_interval
+    bot = load_config("config/bots.example.yaml").bot("BTC_MA")
+    hourly = _with_interval(bot, "minute60")
+    assert hourly.interval == "minute60"
+    assert hourly.walk_forward["train_bars"] == 365 * 24 and hourly.walk_forward["test_bars"] == 90 * 24
+    assert hourly.walk_forward["min_train_trades"] == 3 and hourly.params == bot.params
+
+
+def test_trade_costs_recorded(random_candles):
+    from tradebot.backtest import compute_metrics, run_backtest
+    from tradebot.strategies import create_strategy
+    res = run_backtest(random_candles, create_strategy("volatility_breakout"), 1_000_000,
+                       CostModel(fee_rate=0.0005, slippage=0.001))
+    m = compute_metrics(res)
+    assert m["total_fees"] > 0 and m["total_slippage"] > 0
+    t = res.trades[0]
+    assert t.fees == pytest.approx(t.cost * 0.0005 + t.qty * t.exit_price * 0.0005)

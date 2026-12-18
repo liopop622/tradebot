@@ -21,7 +21,7 @@ from tradebot.backtest import (
     CostModel, Criteria, RiskRules, compute_metrics, evaluate, parameter_stability, run_backtest, walk_forward,
 )
 from tradebot.bots import BotConfig, load_config
-from tradebot.data.candles import DEFAULT_DATA_DIR, csv_path, fetch_candles, get_candles_cached, load_candles, save_candles
+from tradebot.data.candles import DEFAULT_DATA_DIR, INTERVAL_SECONDS, csv_path, fetch_candles, get_candles_cached, load_candles, save_candles
 from tradebot.strategies import registered_strategies
 from tradebot.upbit import UpbitClient
 
@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--strategy", default="volatility_breakout", choices=registered_strategies())
     b.add_argument("--param", action="append", default=[],
                    help="전략 파라미터 key=value. --config 와 함께 쓰면 선택한 모든 봇에 덮어씀 (예: trend_ma=120)")
-    b.add_argument("--interval", default="day")
+    b.add_argument("--interval", help="캔들 단위 (예: day, minute60). --config 와 쓰면 모든 봇의 단위를 덮어씀")
     b.add_argument("--budget", type=float, default=1_000_000)
     b.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     b.add_argument("--trades", action="store_true", help="거래 내역 출력")
@@ -95,14 +95,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # backtest
     if args.csv:
-        bot = BotConfig("csv", args.csv.stem, args.interval, args.budget, args.strategy, _parse_params(args.param))
+        bot = BotConfig("csv", args.csv.stem, args.interval or "day", args.budget, args.strategy, _parse_params(args.param))
         candles = load_candles(args.csv)
-        if args.start:
-            candles = candles[candles.index >= pd.Timestamp(args.start, tz="UTC")]
         if args.end:
             candles = candles[candles.index < pd.Timestamp(args.end, tz="UTC")]
+        start = pd.Timestamp(args.start, tz="UTC") if args.start else None
         bot = _override_risk(bot, args)
-        ok = _run_bot(bot, candles, _override_cost(CostModel(), args), Criteria(), args.validate, args.trades)
+        ok = _run_bot(bot, candles, _override_cost(CostModel(), args), Criteria(), args.validate, args.trades, start)
         return 0 if ok else EXIT_FAILED_CRITERIA
 
     if not args.config:
@@ -113,13 +112,29 @@ def main(argv: list[str] | None = None) -> int:
     bots = [cfg.bot(n) for n in args.bot] if args.bot else [b for b in cfg.bots if b.enabled]
     client = UpbitClient()
     all_ok = True
+    start = pd.Timestamp(args.start, tz="UTC")
     for bot in bots:
-        candles = get_candles_cached(client, bot.market, bot.interval, args.start, args.end, args.data_dir)
         if args.param:
             bot = dataclasses.replace(bot, params={**bot.params, **_parse_params(args.param)})
+        if args.interval and args.interval != bot.interval:
+            bot = _with_interval(bot, args.interval)
+        # 지표 계산용 워밍업 캔들을 시작일 전에 더 받아, 모든 봇이 같은 날짜부터 거래하게 한다
+        step = pd.Timedelta(seconds=INTERVAL_SECONDS[bot.interval])
+        fetch_from = (start - step * (bot.build_strategy().warmup + 2)).to_pydatetime()
+        candles = get_candles_cached(client, bot.market, bot.interval, fetch_from, args.end, args.data_dir)
         all_ok &= _run_bot(_override_risk(bot, args), candles, _override_cost(cfg.cost, args), cfg.criteria,
-                           args.validate, args.trades)
+                           args.validate, args.trades, start)
     return 0 if all_ok else EXIT_FAILED_CRITERIA
+
+
+def _with_interval(bot: BotConfig, interval: str) -> BotConfig:
+    """캔들 단위를 바꾼다. 워크포워드 구간 길이(캔들 수)는 같은 기간이 되도록 환산한다.
+    전략 파라미터(이동평균 기간 등)는 캔들 개수 그대로 둔다."""
+    wf = bot.walk_forward
+    if wf:
+        ratio = INTERVAL_SECONDS[bot.interval] / INTERVAL_SECONDS[interval]
+        wf = {**wf, "train_bars": int(wf["train_bars"] * ratio), "test_bars": int(wf["test_bars"] * ratio)}
+    return dataclasses.replace(bot, interval=interval, walk_forward=wf)
 
 
 def _override_cost(cost: CostModel, args) -> CostModel:
@@ -142,8 +157,8 @@ def _fmt(v: float) -> str:
 
 
 def _run_bot(bot: BotConfig, candles: pd.DataFrame, cost: CostModel, criteria: Criteria,
-             validate: bool, show_trades: bool) -> bool:
-    res = run_backtest(candles, bot.build_strategy(), bot.budget, cost, bot.risk, interval=bot.interval)
+             validate: bool, show_trades: bool, start: pd.Timestamp | None = None) -> bool:
+    res = run_backtest(candles, bot.build_strategy(), bot.budget, cost, bot.risk, interval=bot.interval, start=start)
     m = compute_metrics(res)
     checks = evaluate(m, criteria)
 
@@ -160,10 +175,13 @@ def _run_bot(bot: BotConfig, candles: pd.DataFrame, cost: CostModel, criteria: C
     ]
     for label, key, unit in labels:
         print(f"  {label:<14} {_fmt(m[key])}{unit}")
+    total_cost = m["total_fees"] + m["total_slippage"]
+    print(f"  {'비용 총액':<14} {total_cost:,.0f}원 (수수료 {m['total_fees']:,.0f} + 슬리피지 {m['total_slippage']:,.0f}, "
+          f"예산의 {total_cost / bot.budget * 100:.1f}%)")
 
     if validate:
         stab = parameter_stability(candles, bot.strategy, bot.params, bot.budget, cost, bot.risk,
-                                   pct=criteria.stability_pct, interval=bot.interval)
+                                   pct=criteria.stability_pct, interval=bot.interval, start=start)
         for r in stab["rows"]:
             print(f"  안정성 {r['param']}={r['value']:.4g}: 기대값 {r['expectancy_pct']:.3f}%, PF {_fmt(r['profit_factor'])}")
         checks[f"파라미터 ±{criteria.stability_pct:g}% 안정성"] = stab["passed"]
@@ -171,7 +189,8 @@ def _run_bot(bot: BotConfig, candles: pd.DataFrame, cost: CostModel, criteria: C
             wf_cfg = bot.walk_forward
             wf = walk_forward(candles, bot.strategy, wf_cfg.get("grid", {}), bot.budget, cost, bot.risk,
                               train_bars=int(wf_cfg["train_bars"]), test_bars=int(wf_cfg["test_bars"]),
-                              base_params=bot.params, interval=bot.interval)
+                              base_params=bot.params, interval=bot.interval,
+                              min_train_trades=int(wf_cfg.get("min_train_trades", 10)))
             print(f"  워크포워드: {len(wf['folds'])}개 구간, 검증 거래 {wf['trades']}회, "
                   f"기대값 {wf['expectancy_pct']:.3f}%, PF {_fmt(wf['profit_factor'])}")
             checks["워크포워드"] = wf["trades"] > 0 and wf["expectancy_pct"] > 0 and wf["profit_factor"] >= criteria.min_profit_factor
