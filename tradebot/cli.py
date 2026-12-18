@@ -82,6 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     tg.add_argument("--config", type=Path, default=Path("config/paper.yaml"))
     tg.add_argument("--state-dir", type=Path, default=Path("state/paper"))
 
+    db = sub.add_parser("dashboard", help="현황 페이지(data.json + index.html) 만들기")
+    db.add_argument("--config", type=Path, default=Path("config/paper.yaml"))
+    db.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+    db.add_argument("--out", type=Path, default=Path("site"))
+    db.add_argument("--no-price", action="store_true", help="현재가 조회 안 함 (마지막 기록 가격 사용)")
+
     nt = sub.add_parser("notify", help="텔레그램으로 메시지 한 줄 보내기")
     nt.add_argument("text")
 
@@ -112,6 +118,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ticker":
         for row in UpbitClient().get_ticker(args.markets):
             print(f"{row['market']}: {row['trade_price']:,.0f}원 ({row['signed_change_rate'] * 100:+.2f}%)")
+        return 0
+
+    if args.cmd == "dashboard":
+        from tradebot.dashboard import build_site
+        data = build_site(args.config, args.state_dir, args.out, None if args.no_price else UpbitClient())
+        for bot in data["bots"]:
+            print(f"{bot['name']}: {bot['status']}, 평가 금액 {bot['equity']:,.0f}원 ({bot['return_pct'] or 0:+.2f}%)")
+        print(f"현황 페이지 생성: {args.out}/index.html")
         return 0
 
     if args.cmd == "slippage":

@@ -1,0 +1,57 @@
+name: pages
+
+# 봇 전용 현황 페이지 (GitHub Pages, 읽기 전용).
+# 모의 거래(paper)가 끝날 때마다 paper-state 브랜치의 기록으로 페이지를 다시 만들어 올린다.
+# API 키를 쓰지 않고, 현재가만 공개 시세로 조회한다. 저장소가 공개라 페이지도 누구나 볼 수 있다.
+on:
+  workflow_run:
+    workflows: [paper]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ["dashboard/**", "tradebot/dashboard.py", "config/paper.yaml", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 모의 거래 기록 가져오기
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --heads origin paper-state > /dev/null; then
+            git fetch -q --depth=1 origin paper-state
+            git worktree add -q state FETCH_HEAD
+          fi
+          mkdir -p state/paper
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 페이지 만들기
+        run: python -m tradebot dashboard --config config/paper.yaml --state-dir state/paper --out site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

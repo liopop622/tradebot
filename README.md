@@ -60,6 +60,8 @@ tradebot/
   bots/config.py          봇 설정 (YAML)
   paper.py                모의 거래 (가상 잔고, 매시간 실행)
   telegram.py, control.py 텔레그램 알림, 명령, 비상 정지 스위치
+  dashboard.py            현황 페이지 데이터(data.json) 만들기
+dashboard/index.html      현황 페이지 (GitHub Pages)
   data/slippage.py        호가창으로 슬리피지 측정
   strategies/ma_cross.py, rsi_reversion.py   나머지 전략
 config/bots.example.yaml  백테스트 비교용 봇 7개 (합격 1개 ETH_MA_SAFE + 불합격 6개)
@@ -92,6 +94,21 @@ python -m tradebot paper summary --state-dir state/paper
 
 체결·오류·하루 요약을 텔레그램으로 받고, `/stop`·`/sellall`·`/resume`·`/status` 명령으로 모든 봇을 멈추거나 상태를 봅니다.
 설정 방법은 [docs/TELEGRAM.md](docs/TELEGRAM.md). 토큰은 GitHub Secrets 에만 넣습니다.
+
+### 현황 페이지
+
+https://liopop622.github.io/tradebot/ 에서 봇별 평가 금액·수익률, 잔고 그래프(그냥 보유했을 때와 비교), 보유 상태,
+거래 내역, 정지 여부, 백테스트 기대치와의 비교를 볼 수 있습니다. 휴대폰에서도 보기 좋게 만들었습니다.
+
+- 읽기 전용입니다. 주문 버튼이 없고 API 키를 쓰지 않습니다.
+- `pages` 워크플로가 모의 거래 실행이 끝날 때마다(매시간) `paper-state` 기록으로 페이지를 다시 만듭니다.
+- 저장소가 공개라 **페이지도 주소를 아는 누구나 볼 수 있습니다** (모의 거래 금액·거래 내역). 검색 엔진에는 올리지 않도록 표시해 두었습니다.
+- 백테스트 기대치는 `config/paper.yaml` 의 봇별 `expected:` 에서 읽습니다.
+- 처음 한 번은 저장소 Settings → Pages → Source 를 "GitHub Actions" 로 지정해야 합니다.
+
+```bash
+python -m tradebot dashboard --config config/paper.yaml --state-dir state/paper --out site --no-price   # 로컬에서 만들기
+```
 
 ## 개발 규칙
 

@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>트레이드봇 현황</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --series-1: #257de0; --series-2: #f47230;
+    --up: #d42a2b; --down: #1b64be; --warn-bg: #fff4dc; --warn: #8a5a00; --ok-bg: #e7f6ea; --ok: #006c10;
+    --stop-bg: #fde8e8; --stop: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --series-1: #338ced; --series-2: #e76624;
+      --up: #ff6b6b; --down: #6aabf1; --warn-bg: #3a2d10; --warn: #fbb315; --ok-bg: #12301a; --ok: #53c556;
+      --stop-bg: #3d1616; --stop: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 16px 14px 48px; }
+  header h1 { font-size: 20px; margin: 4px 0 2px; }
+  .sub { color: var(--text-2); font-size: 13px; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  .badge.run { background: var(--ok-bg); color: var(--ok); }
+  .badge.stop { background: var(--stop-bg); color: var(--stop); }
+  .badge.wait { background: var(--grid); color: var(--text); }
+  .badge.hold { background: var(--warn-bg); color: var(--warn); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-top: 14px; }
+  .card h2 { font-size: 17px; margin: 0; }
+  .card h3 { font-size: 14px; margin: 18px 0 8px; color: var(--text-2); font-weight: 600; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .hero { font-size: 30px; font-weight: 700; margin: 10px 0 0; }
+  .hero small { font-size: 17px; font-weight: 600; margin-left: 6px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+  .tile { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+  .tile .k { color: var(--text-2); font-size: 12px; }
+  .tile .v { font-size: 17px; font-weight: 600; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: right; padding: 6px 6px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--text-2); font-weight: 600; }
+  td { font-variant-numeric: tabular-nums; }
+  .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .note { color: var(--text-2); font-size: 12px; margin-top: 6px; }
+  .compare th, .compare td { white-space: nowrap; }
+  .compare td:last-child, .compare th:last-child { white-space: normal; }
+  .compare .note { margin: 0; }
+  .verdict { white-space: nowrap;  font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; }
+  .verdict.ok { background: var(--ok-bg); color: var(--ok); }
+  .verdict.warn { background: var(--warn-bg); color: var(--warn); }
+  .verdict.bad { background: var(--stop-bg); color: var(--stop); }
+  .verdict.na { background: var(--grid); color: var(--text-2); }
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; height: 220px; overflow: visible; touch-action: pan-y; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-2); margin-bottom: 4px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 16px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border);
+         border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); display: none; white-space: nowrap; }
+  .tip b { font-size: 13px; } .tip i { display: inline-block; width: 12px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  details summary { cursor: pointer; color: var(--text-2); font-size: 13px; margin-top: 10px; }
+  .empty { color: var(--text-2); font-size: 13px; padding: 10px 0; }
+  footer { color: var(--text-2); font-size: 12px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="row">
+      <h1>트레이드봇 현황</h1>
+      <span id="control" class="badge wait">불러오는 중</span>
+    </div>
+    <div class="sub" id="meta">모의 거래 · 읽기 전용 (주문 기능 없음)</div>
+  </header>
+  <section id="total"></section>
+  <section id="bots"></section>
+  <footer>
+    이 페이지는 모의 거래 기록을 매시간 자동으로 다시 그립니다. 실제 돈과 주문은 들어 있지 않습니다.<br>
+    봇을 멈추려면 텔레그램에서 /stop 을 보내세요.
+  </footer>
+</main>
+<script>
+"use strict";
+const KST = { timeZone: "Asia/Seoul" };
+const won = v => v == null ? "-" : Math.round(v).toLocaleString("ko-KR") + "원";
+const num = (v, d = 2) => v == null ? "-" : Number(v).toLocaleString("ko-KR", { maximumFractionDigits: d, minimumFractionDigits: d });
+const pct = v => v == null ? "-" : (v > 0 ? "▲ +" : v < 0 ? "▼ " : "") + num(v) + "%";
+const sign = v => v > 0 ? "up" : v < 0 ? "down" : "";
+const when = iso => iso ? new Date(iso).toLocaleString("ko-KR", { ...KST, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "-";
+const day = iso => iso ? new Date(iso).toLocaleDateString("ko-KR", { ...KST, month: "numeric", day: "numeric" }) : "-";
+const STRATEGY = { ma_cross: "이동평균 교차", rsi_reversion: "RSI 반등", volatility_breakout: "변동성 돌파" };
+const INTERVAL = { day: "일봉", minute240: "4시간봉", minute60: "1시간봉" };
+const REASON = { signal: "매도 신호", stop_loss: "손절", trailing_stop: "추적 손절", take_profit: "익절", kill_switch: "비상 매도" };
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+const tile = (k, v, cls = "") => el("div", { class: "tile" }, el("div", { class: "k", text: k }), el("div", { class: "v " + cls, text: v }));
+
+function table(headers, rows) {
+  const t = el("table");
+  const tr = el("tr"); headers.forEach(h => tr.append(el("th", { text: h }))); t.append(el("thead", {}, tr));
+  const tb = el("tbody");
+  rows.forEach(r => { const row = el("tr"); r.forEach(c => row.append(typeof c === "object" && c ? c : el("td", { text: c ?? "-" }))); tb.append(row); });
+  t.append(tb);
+  return el("div", { class: "scroll" }, t);
+}
+const td = (text, cls = "") => el("td", { class: cls, text });
+
+const td2 = (a, b) => el("td", {}, a, el("div", { class: "note", text: b }));
+function verdict(kind, text) { return el("td", {}, el("span", { class: "verdict " + kind, text })); }
+
+function compare(bot) {
+  const ex = bot.expected || {}, pace = bot.expected_pace || {}, st = bot.stats;
+  if (!Object.keys(ex).length) return el("div", { class: "empty", text: "설정에 백테스트 기대치(expected)가 없어 비교하지 않습니다." });
+  const few = st.trades < 5;
+  const rows = [];
+  if (ex.annual_return_pct != null) {
+    const v = bot.return_pct, p = pace.return_pct;
+    let vd = verdict("na", "지켜보는 중");
+    if (bot.days >= 21 && p != null) vd = v >= p * 0.5 ? verdict("ok", "기대 수준") : verdict("warn", "기대보다 낮음");
+    rows.push([td("수익률"), td(pct(v), sign(v)), td2(pct(p), `연 ${num(ex.annual_return_pct, 1)}%`), vd]);
+  }
+  if (ex.max_drawdown_pct != null) {
+    const v = st.max_drawdown_pct;
+    rows.push([td("최대 낙폭"), td(num(v) + "%"), td(num(ex.max_drawdown_pct, 1) + "% 이하"),
+      v <= ex.max_drawdown_pct ? verdict("ok", "범위 안") : verdict("bad", "기대 초과")]);
+  }
+  if (ex.profit_factor != null) {
+    const v = st.profit_factor;
+    let vd = verdict("na", "판단 보류");
+    if (!few && v != null) vd = v >= ex.profit_factor * 0.5 ? verdict("ok", v >= ex.profit_factor ? "기대 이상" : "기대 절반 이상") : verdict("bad", "기대 절반 미만");
+    rows.push([td("손익비(PF)"), td(v == null ? (st.trades ? "손실 없음" : "-") : num(v)), td(num(ex.profit_factor)), vd]);
+  }
+  if (ex.trades_per_year != null) {
+    rows.push([td("거래 수"), td(st.trades + "회"), td2(`약 ${num(pace.trades, 1)}회`, `연 ${num(ex.trades_per_year, 1)}회`), verdict("na", "참고")]);
+  }
+  const wrap = el("div", { class: "compare" }, table(["항목", "실제", "기대치", "판정"], rows));
+  wrap.append(el("div", { class: "note", text:
+    `백테스트(${ex.period || "과거 데이터"}) 결과를 지금까지 지난 ${num(bot.days, 1)}일에 맞춰 환산했습니다. ` +
+    "일봉 전략은 거래가 드물어 3주 안에 거래가 0~2회일 수 있어요. 거래가 5회 이상 쌓이고 3주가 지나면 판정이 나옵니다. " +
+    "손익비가 기대의 절반 아래면 중단을 검토합니다." }));
+  return wrap;
+}
+
+function chart(bot) {
+  const pts = bot.curve.map(c => ({ label: day(c.date + "T12:00:00Z"), equity: c.equity, price: c.price }));
+  if (bot.equity != null && bot.price != null) pts.push({ label: "지금", equity: bot.equity, price: bot.price });
+  const box = el("div", { class: "chart" });
+  if (pts.length < 2) {
+    box.append(el("div", { class: "empty", text: "기록이 하루 1점씩 쌓이면 잔고 그래프가 그려집니다." }));
+    return box;
+  }
+  const base = pts.find(p => p.price)?.price, budget = bot.budget;
+  pts.forEach(p => p.hold = base && p.price ? budget * p.price / base : null);
+  const legend = el("div", { class: "legend" });
+  const leg = (color, text) => { const s = el("span"); const i = el("i"); i.style.background = color; s.append(i, text); return s; };
+  legend.append(leg("var(--series-1)", "봇 평가 금액"), leg("var(--series-2)", `${bot.market.replace("KRW-", "")}를 처음부터 그냥 들고 있었다면`));
+  box.append(legend);
+  const draw = () => drawChart(box, bot, pts, budget);
+  requestAnimationFrame(draw);
+  let last = 0;
+  window.addEventListener("resize", () => { if (box.clientWidth !== last) { last = box.clientWidth; draw(); } });
+  return box;
+}
+
+function drawChart(box, bot, pts, budget) {
+  box.querySelectorAll("svg, .tip").forEach(n => n.remove());
+  const W = Math.max(280, box.clientWidth), H = 220, L = 46, R = 12, T = 10, B = 26;
+  const vals = pts.flatMap(p => [p.equity, p.hold]).filter(v => v != null).concat([budget]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = Math.max((hi - lo) * 0.1, budget * 0.005); lo -= pad; hi += pad;
+  const x = i => L + (W - L - R) * (pts.length === 1 ? 0.5 : i / (pts.length - 1));
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const NS = "http://www.w3.org/2000/svg";
+  const s = (tag, a) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "잔고 그래프" });
+  const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw));
+  const tick = [1, 2, 2.5, 5, 10].map(m => m * mag).find(m => m >= raw);
+  for (let v = Math.ceil(lo / tick) * tick; v <= hi; v += tick) {
+    svg.append(s("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
+    const t = s("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end", "font-size": 11, fill: "var(--text-2)" });
+    t.textContent = (v / 1000).toLocaleString("ko-KR", { maximumFractionDigits: 1 }) + "천"; svg.append(t);
+  }
+  svg.append(s("line", { x1: L, x2: W - R, y1: y(budget), y2: y(budget), stroke: "var(--axis)", "stroke-dasharray": "4 4", "vector-effect": "non-scaling-stroke" }));
+  const step = Math.max(1, Math.ceil(pts.length / Math.max(2, Math.floor((W - L - R) / 64))));
+  pts.forEach((p, i) => {
+    if (i === pts.length - 1 ? false : i % step || (pts.length - 1 - i) < step * 0.6) return;
+    const t = s("text", { x: x(i), y: H - 8, "text-anchor": i === 0 ? "start" : i === pts.length - 1 ? "end" : "middle", "font-size": 11, fill: "var(--text-2)" });
+    t.textContent = p.label; svg.append(t);
+  });
+  const line = (key, color) => {
+    const d = pts.map((p, i) => p[key] == null ? "" : `${i ? "L" : "M"}${x(i)},${y(p[key])}`).join("");
+    svg.append(s("path", { d, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" }));
+  };
+  line("hold", "var(--series-2)"); line("equity", "var(--series-1)");
+  const cross = s("line", { y1: T, y2: H - B, stroke: "var(--axis)", "vector-effect": "non-scaling-stroke", visibility: "hidden" });
+  svg.append(cross);
+  box.append(svg);
+  const tip = el("div", { class: "tip" }); box.append(tip);
+  const show = ev => {
+    const r = svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) / r.width * W;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((px - L) / (W - L - R) * (pts.length - 1))));
+    const p = pts[i];
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(el("div", { text: p.label }));
+    const rowOf = (color, v, name) => { const d = el("div"); const k = el("i"); k.style.background = color; d.append(k, el("b", { text: won(v) }), " " + name); return d; };
+    tip.append(rowOf("var(--series-1)", p.equity, "봇"), rowOf("var(--series-2)", p.hold, "그냥 보유"));
+    tip.style.display = "block";
+    const left = x(i) / W * r.width;
+    tip.style.left = Math.min(Math.max(0, left - tip.offsetWidth / 2), r.width - tip.offsetWidth) + "px";
+    tip.style.top = "24px";
+  };
+  svg.addEventListener("pointermove", show);
+  svg.addEventListener("pointerdown", show);
+  svg.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+}
+
+function botCard(bot) {
+  const c = el("div", { class: "card" });
+  const badgeCls = bot.status === "보유 중" ? "hold" : bot.status === "기록 없음" ? "wait" : "run";
+  const head = el("div", { class: "row" },
+    el("div", {}, el("h2", { text: bot.name }),
+      el("div", { class: "sub", text: `${bot.market} · ${INTERVAL[bot.interval] || bot.interval} · ${STRATEGY[bot.strategy] || bot.strategy}` +
+        (bot.params && Object.keys(bot.params).length ? ` (${Object.values(bot.params).join("/")})` : "") + (bot.enabled ? "" : " · 꺼짐") })),
+    el("span", { class: "badge " + badgeCls, text: bot.status }));
+  c.append(head);
+  const hero = el("div", { class: "hero", text: won(bot.equity) });
+  hero.append(el("small", { class: sign(bot.return_pct), text: pct(bot.return_pct) }));
+  c.append(hero, el("div", { class: "sub", text: `시작 ${won(bot.budget)} · ${day(bot.started)}부터 ${num(bot.days, 1)}일째 · 현재가 ${won(bot.price)}` }));
+
+  if (bot.position) {
+    const p = bot.position;
+    c.append(el("h3", { text: "보유 중인 코인" }));
+    const t = el("div", { class: "tiles" });
+    t.append(tile("매수가", won(p.entry_price)), tile("현재 손익", pct(p.pnl_pct), sign(p.pnl_pct)),
+      tile("투입 금액", won(p.cost)), tile("매수 시각", when(p.entry_time)));
+    const r = bot.risk || {};
+    if (r.trailing_stop_pct && p.peak) t.append(tile("추적 손절 가격", won(p.peak * (1 - r.trailing_stop_pct / 100))));
+    if (r.stop_loss_pct && p.entry_price) t.append(tile("손절 가격", won(p.entry_price * (1 - r.stop_loss_pct / 100))));
+    c.append(t);
+  } else if (bot.pending_buy) {
+    c.append(el("div", { class: "note", text: `돌파 매수 대기: 가격이 ${won(bot.pending_buy)}에 닿으면 삽니다.` }));
+  }
+
+  const st = bot.stats;
+  c.append(el("h3", { text: "성적" }));
+  const tiles = el("div", { class: "tiles" });
+  tiles.append(tile("완료한 거래", st.trades + "회"), tile("승률", st.win_rate == null ? "-" : num(st.win_rate, 0) + "%"),
+    tile("실현 손익", won(st.realized_pnl), sign(st.realized_pnl)), tile("최대 낙폭", num(st.max_drawdown_pct) + "%"),
+    tile("낸 수수료", won(st.fees)));
+  c.append(tiles);
+
+  c.append(el("h3", { text: "잔고 그래프" }), chart(bot));
+  c.append(el("h3", { text: "백테스트 기대치와 비교" }), compare(bot));
+
+  c.append(el("h3", { text: "거래 내역" }));
+  if (!bot.trades.length) c.append(el("div", { class: "empty", text: "아직 완료한 거래가 없습니다. 매수 후 매도까지 끝나면 여기에 나옵니다." }));
+  else c.append(table(["매도 시각", "매수가", "매도가", "손익", "수익률", "이유"], bot.trades.map(t => [
+    td(when(t.exit_time)), td(won(t.entry_price)), td(won(t.exit_price)),
+    td((t.pnl > 0 ? "+" : "") + won(t.pnl), sign(t.pnl)), td(pct(t.return_pct), sign(t.return_pct)), td(REASON[t.reason] || t.reason)])));
+
+  if (bot.curve.length) {
+    const d = el("details", {}, el("summary", { text: "날짜별 잔고 표 보기" }));
+    d.append(table(["날짜", "평가 금액", "코인 가격"], bot.curve.slice().reverse().map(r => [td(r.date), td(won(r.equity)), td(won(r.price))])));
+    c.append(d);
+  }
+  const r = bot.risk || {};
+  c.append(el("div", { class: "note", text: `규칙: 투자 비중 ${r.position_pct ?? 100}%` + (r.stop_loss_pct ? ` · 손절 ${r.stop_loss_pct}%` : "") +
+    (r.trailing_stop_pct ? ` · 추적 손절 ${r.trailing_stop_pct}%` : "") + ` · 마지막 확인 ${when(bot.last_checked)}` }));
+  return c;
+}
+
+async function main() {
+  let data;
+  try {
+    const res = await fetch("data.json?t=" + Date.now(), { cache: "no-store" });
+    data = await res.json();
+  } catch (e) {
+    document.getElementById("bots").append(el("div", { class: "card empty", text: "데이터를 불러오지 못했습니다. 잠시 뒤 새로고침해 주세요." }));
+    return;
+  }
+  const ctl = document.getElementById("control");
+  ctl.textContent = data.control.halted ? "🛑 " + data.control.label : "● " + data.control.label;
+  ctl.className = "badge " + (data.control.halted ? "stop" : "run");
+  document.getElementById("meta").textContent =
+    `${data.mode === "paper" ? "모의 거래" : "실거래"} · 읽기 전용 (주문 기능 없음) · 업데이트 ${when(data.generated_at)} (한국시간)`;
+  const bots = data.bots;
+  if (bots.length > 1) {
+    const eq = bots.reduce((a, b) => a + (b.equity || 0), 0), bud = bots.reduce((a, b) => a + (b.budget || 0), 0);
+    const r = bud ? (eq / bud - 1) * 100 : null;
+    const c = el("div", { class: "card" }, el("div", { class: "sub", text: `전체 ${bots.length}개 봇` }));
+    const hero = el("div", { class: "hero", text: won(eq) }); hero.append(el("small", { class: sign(r), text: pct(r) }));
+    c.append(hero, el("div", { class: "sub", text: `시작 ${won(bud)}` }));
+    document.getElementById("total").append(c);
+  }
+  if (!bots.length) document.getElementById("bots").append(el("div", { class: "card empty", text: "아직 봇 기록이 없습니다." }));
+  bots.forEach(b => document.getElementById("bots").append(botCard(b)));
+}
+main();
+</script>
+</body>
+</html>
