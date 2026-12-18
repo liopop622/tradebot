@@ -20,6 +20,7 @@ import pandas as pd
 from tradebot.backtest import (
     CostModel, Criteria, RiskRules, compute_metrics, evaluate, parameter_stability, run_backtest, walk_forward,
 )
+from tradebot.backtest.validation import max_warmup
 from tradebot.bots import BotConfig, load_config
 from tradebot.data.candles import DEFAULT_DATA_DIR, INTERVAL_SECONDS, csv_path, fetch_candles, get_candles_cached, load_candles, save_candles
 from tradebot.strategies import registered_strategies
@@ -142,7 +143,11 @@ def main(argv: list[str] | None = None) -> int:
             bot = _with_interval(bot, args.interval)
         # 지표 계산용 워밍업 캔들을 시작일 전에 더 받아, 모든 봇이 같은 날짜부터 거래하게 한다
         step = pd.Timedelta(seconds=INTERVAL_SECONDS[bot.interval])
-        fetch_from = (start - step * (bot.build_strategy().warmup + 2)).to_pydatetime()
+        warm = bot.build_strategy().warmup
+        if args.validate:  # 안정성 시험·워크포워드 조합 중 가장 긴 워밍업만큼 받아 같은 기간으로 비교
+            warm = max_warmup(bot.strategy, bot.params, pct=cfg.criteria.stability_pct,
+                              grid=(bot.walk_forward or {}).get("grid"))
+        fetch_from = (start - step * (warm + 2)).to_pydatetime()
         candles = get_candles_cached(client, bot.market, bot.interval, fetch_from, args.end, args.data_dir)
         all_ok &= _run_bot(_override_risk(bot, args), candles, _override_cost(cfg.cost, args), cfg.criteria,
                            args.validate, args.trades, start)
