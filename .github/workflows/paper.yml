@@ -2,6 +2,8 @@ name: paper
 
 # 모의 거래: 매시간 실제 시세로 가상 잔고를 갱신한다 (API 키 없음, 실제 주문 없음).
 # 상태와 기록은 paper-state 브랜치의 paper/ 폴더에 저장된다.
+# 텔레그램 Secrets(TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID)가 있으면 체결·오류·하루 요약(한국시간 9시 이후 첫 실행)을 보낸다.
+# 비상 정지 상태(paper/control.json)는 telegram 워크플로가 쓰고, 여기서는 읽기만 한다.
 on:
   schedule:
     - cron: "5 * * * *"   # 매시 5분 (한국시간 매일 09:05 실행에서 일봉 전략 판단)
@@ -35,10 +37,16 @@ jobs:
       - run: pip install -r requirements.txt
       - name: 모의 거래 실행
         shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python -m tradebot paper run --config config/paper.yaml --state-dir state/paper | tee out.txt
-          { echo '```'; grep -v '^|' out.txt; echo '```'; grep '^|' out.txt; } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          python -m tradebot paper run --config config/paper.yaml --state-dir state/paper | tee out.txt || status=$?
+          { echo '```'; grep -v '^|' out.txt; echo '```'; grep '^|' out.txt; } >> "$GITHUB_STEP_SUMMARY" || true
+          exit $status
       - name: 기록 저장
+        if: always()
         shell: bash
         run: |
           cd state
@@ -47,4 +55,21 @@ jobs:
           git add paper
           if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
           git commit -q -m "paper: $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -q origin HEAD:paper-state
+          # 텔레그램 워크플로가 그 사이 control.json 을 올렸으면 받아서 합친 뒤 다시 올림 (서로 다른 파일)
+          for i in 1 2 3 4; do
+            git push -q origin HEAD:paper-state && exit 0
+            sleep $((i * 5))
+            git fetch -q origin paper-state && git rebase -q FETCH_HEAD
+          done
+          exit 1
+      - name: 실패 알림
+        if: failure()
+        shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ] || exit 0
+          curl -s -o /dev/null --form-string chat_id="$TELEGRAM_CHAT_ID" \
+            --form-string text="⚠️ 모의 거래 실행 실패. 로그: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage"

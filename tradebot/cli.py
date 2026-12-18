@@ -4,6 +4,9 @@
     python -m tradebot fetch --market KRW-BTC --interval day --start 2021-01-01
     python -m tradebot backtest --config config/bots.yaml --start 2021-01-01 [--bot A] [--validate]
     python -m tradebot backtest --csv data/candles/KRW-BTC_day.csv --strategy volatility_breakout --param k=0.5
+    python -m tradebot paper run --config config/paper.yaml --state-dir state/paper
+    python -m tradebot telegram poll --config config/paper.yaml --state-dir state/paper
+    python -m tradebot notify "보낼 문장"
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ import argparse
 import dataclasses
 import json
 import math
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -73,6 +77,14 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--config", type=Path, default=Path("config/paper.yaml"))
     pp.add_argument("--state-dir", type=Path, default=Path("state/paper"))
 
+    tg = sub.add_parser("telegram", help="텔레그램 명령 처리 (/stop, /status 등)")
+    tg.add_argument("action", choices=["poll"])
+    tg.add_argument("--config", type=Path, default=Path("config/paper.yaml"))
+    tg.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+
+    nt = sub.add_parser("notify", help="텔레그램으로 메시지 한 줄 보내기")
+    nt.add_argument("text")
+
     b = sub.add_parser("backtest", help="백테스트 실행과 합격 판정")
     b.add_argument("--config", type=Path, help="봇 설정 YAML")
     b.add_argument("--bot", action="append", help="특정 봇만 (여러 번 지정 가능)")
@@ -112,19 +124,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "paper":
-        from tradebot.paper import PaperTrader, summarize
+        from tradebot.paper import summarize
+        code = 0
         if args.action == "run":
             cfg = load_config(args.config)
             if cfg.mode != "paper":
                 ap.error("모의 거래는 mode: paper 설정에서만 실행합니다.")
-            client = UpbitClient()
-            for bot in (b for b in cfg.bots if b.enabled):
-                r = PaperTrader(bot, cfg.cost, client, args.state_dir).run_once()
-                print(f"{r.bot}: 현재가 {r.price:,.0f}원, 평가 금액 {r.equity:,.0f}원 ({r.return_pct:+.2f}%)")
-                for e in r.events:
-                    print(f"  - {e}")
+            code = _paper_run(cfg, args.state_dir)
         print(summarize(args.state_dir))
-        return 0
+        return code
+
+    if args.cmd == "telegram":
+        return _telegram_poll(args.config, args.state_dir)
+
+    if args.cmd == "notify":
+        from tradebot.telegram import Telegram
+        tg = Telegram.from_env()
+        if tg is None:
+            print("TELEGRAM_BOT_TOKEN 이 없어 보내지 않음")
+            return 0
+        return 0 if tg.send(args.text) else 1
 
     if args.cmd == "fetch":
         df = fetch_candles(UpbitClient(), args.market, args.interval, args.start, args.end)
@@ -172,6 +191,69 @@ def main(argv: list[str] | None = None) -> int:
         all_ok &= _run_bot(_override_risk(bot, args), candles, _override_cost(cfg.cost, args), cfg.criteria,
                            args.validate, args.trades, start)
     return 0 if all_ok else EXIT_FAILED_CRITERIA
+
+
+def _paper_run(cfg, state_dir: Path, client=None, now: datetime | None = None) -> int:
+    """설정의 모든 봇을 한 번 돌리고, 체결·오류·하루 요약을 텔레그램으로 보낸다.
+    봇 하나가 오류를 내도 나머지는 계속 돌리고, 끝에 실패(1)로 끝내 워크플로에 표시되게 한다."""
+    from datetime import timezone
+    from tradebot.control import control_label, load_control
+    from tradebot.paper import PaperTrader, daily_summary, mark_summary_sent, summary_due
+    from tradebot.telegram import Telegram, notify
+
+    now = now or datetime.now(timezone.utc)
+    control = load_control(state_dir)
+    label = control_label(control)
+    tg = Telegram.from_env()
+    client = client or UpbitClient()
+    if control.halted:
+        print(f"비상 정지 중: {label} (새 매수 안 함)")
+    reports, failed = [], False
+    for bot in (b for b in cfg.bots if b.enabled):
+        try:
+            r = PaperTrader(bot, cfg.cost, client, state_dir).run_once(
+                now, halted=control.halted, sell_all=control.sell_all)
+        except Exception as e:  # noqa: BLE001 - 한 봇의 오류가 다른 봇을 막지 않게
+            failed = True
+            traceback.print_exc()
+            notify(tg, f"⚠️ 모의 거래 오류 [{bot.name}]\n{type(e).__name__}: {str(e)[:500]}")
+            continue
+        reports.append(r)
+        print(f"{r.bot}: 현재가 {r.price:,.0f}원, 평가 금액 {r.equity:,.0f}원 ({r.return_pct:+.2f}%)")
+        for e in r.events:
+            print(f"  - {e}")
+        if r.events:
+            notify(tg, f"🔔 [{r.bot}] {bot.market} (모의 거래)\n" + "\n".join(r.events)
+                   + f"\n평가 금액 {r.equity:,.0f}원 ({r.return_pct:+.2f}%)")
+    if reports and tg is not None and tg.chat_id and summary_due(state_dir, now):
+        if tg.send(daily_summary(state_dir, reports, now, label)):
+            mark_summary_sent(state_dir, now)
+    return 1 if failed else 0
+
+
+def _telegram_poll(config: Path, state_dir: Path, client=None) -> int:
+    from tradebot.control import control_label, load_control, poll_commands
+    from tradebot.paper import status_text
+    from tradebot.telegram import Telegram
+
+    tg = Telegram.from_env()
+    if tg is None:
+        print("TELEGRAM_BOT_TOKEN 이 없어 명령 확인을 건너뜀")
+        return 0
+    markets = {b.name: b.market for b in load_config(config).bots if b.enabled}
+
+    def status(control) -> str:
+        prices = {}
+        try:
+            for row in (client or UpbitClient()).get_ticker(sorted(set(markets.values()))):
+                prices[row["market"]] = float(row["trade_price"])
+        except Exception as e:  # noqa: BLE001 - 현재가가 없어도 상태는 보여 준다
+            print(f"현재가 조회 실패 ({type(e).__name__})")
+        return status_text(state_dir, prices, markets, control_label(control))
+
+    n = poll_commands(tg, state_dir, status)
+    print(f"처리한 명령 {n}개, 현재 상태: {control_label(load_control(state_dir))}")
+    return 0
 
 
 def _with_interval(bot: BotConfig, interval: str) -> BotConfig:

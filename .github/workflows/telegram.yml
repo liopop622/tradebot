@@ -1,0 +1,69 @@
+name: telegram
+
+# 텔레그램 명령 처리: 5분마다 새 메시지를 읽어 /stop, /sellall, /resume, /status, /help 에 답한다.
+# 정지 상태는 paper-state 브랜치의 paper/control.json 에 저장되고, 매시 모의 거래(paper 워크플로)가 읽는다.
+# GitHub 예약 실행은 몇 분씩 늦을 수 있어 답장까지 5~15분 걸릴 수 있다.
+# TELEGRAM_BOT_TOKEN Secret 이 없으면 아무것도 하지 않는다.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: telegram
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: 설정 확인
+        id: check
+        shell: bash
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ]; then echo "on=true" >> "$GITHUB_OUTPUT"; else echo "TELEGRAM_BOT_TOKEN 없음: 건너뜀"; fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.on == 'true'
+      - name: 기록 브랜치 준비
+        if: steps.check.outputs.on == 'true'
+        shell: bash
+        run: |
+          if git ls-remote --exit-code --heads origin paper-state > /dev/null; then
+            git fetch -q --depth=1 origin paper-state
+            git worktree add -q state FETCH_HEAD
+          else
+            git worktree add -q --orphan -b paper-state state
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.on == 'true'
+        with:
+          python-version: "3.11"
+          cache: pip
+      - if: steps.check.outputs.on == 'true'
+        run: pip install -r requirements.txt
+      - name: 명령 처리
+        if: steps.check.outputs.on == 'true'
+        run: python -m tradebot telegram poll --config config/paper.yaml --state-dir state/paper
+      - name: 정지 상태 저장
+        if: steps.check.outputs.on == 'true'
+        shell: bash
+        run: |
+          cd state
+          git config user.name "tradebot-paper"
+          git config user.email "tradebot-paper@users.noreply.github.com"
+          git add paper/control.json
+          if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
+          git commit -q -m "telegram: $(date -u +%Y-%m-%dT%H:%MZ)"
+          for i in 1 2 3 4; do
+            git push -q origin HEAD:paper-state && exit 0
+            sleep $((i * 5))
+            git fetch -q origin paper-state && git rebase -q FETCH_HEAD
+          done
+          exit 1
