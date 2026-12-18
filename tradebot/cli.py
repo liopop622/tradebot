@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 from datetime import datetime
@@ -65,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--budget", type=float, default=1_000_000)
     b.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     b.add_argument("--trades", action="store_true", help="거래 내역 출력")
+    b.add_argument("--fee-rate", type=float, help="수수료 덮어쓰기 (원인 분석용, 예: 0)")
+    b.add_argument("--slippage", type=float, help="슬리피지 덮어쓰기 (원인 분석용, 예: 0)")
+    b.add_argument("--no-risk", action="store_true", help="손절·익절 끄기 (원인 분석용)")
 
     args = ap.parse_args(argv)
 
@@ -90,7 +94,8 @@ def main(argv: list[str] | None = None) -> int:
             candles = candles[candles.index >= pd.Timestamp(args.start, tz="UTC")]
         if args.end:
             candles = candles[candles.index < pd.Timestamp(args.end, tz="UTC")]
-        ok = _run_bot(bot, candles, CostModel(), Criteria(), args.validate, args.trades)
+        bot = _override_risk(bot, args)
+        ok = _run_bot(bot, candles, _override_cost(CostModel(), args), Criteria(), args.validate, args.trades)
         return 0 if ok else 1
 
     if not args.config:
@@ -103,8 +108,22 @@ def main(argv: list[str] | None = None) -> int:
     all_ok = True
     for bot in bots:
         candles = get_candles_cached(client, bot.market, bot.interval, args.start, args.end, args.data_dir)
-        all_ok &= _run_bot(bot, candles, cfg.cost, cfg.criteria, args.validate, args.trades)
+        all_ok &= _run_bot(_override_risk(bot, args), candles, _override_cost(cfg.cost, args), cfg.criteria,
+                           args.validate, args.trades)
     return 0 if all_ok else 1
+
+
+def _override_cost(cost: CostModel, args) -> CostModel:
+    return CostModel(
+        fee_rate=cost.fee_rate if args.fee_rate is None else args.fee_rate,
+        slippage=cost.slippage if args.slippage is None else args.slippage,
+    )
+
+
+def _override_risk(bot: BotConfig, args) -> BotConfig:
+    if not args.no_risk:
+        return bot
+    return dataclasses.replace(bot, risk=RiskRules(position_pct=bot.risk.position_pct))
 
 
 def _fmt(v: float) -> str:
@@ -121,6 +140,8 @@ def _run_bot(bot: BotConfig, candles: pd.DataFrame, cost: CostModel, criteria: C
 
     print(f"\n=== 봇 {bot.name} | {bot.market} {bot.interval} | {bot.strategy} {json.dumps(res.params)} ===")
     print(f"기간: {res.equity.index[0]:%Y-%m-%d} ~ {res.equity.index[-1]:%Y-%m-%d} ({len(res.equity)}개 캔들)")
+    print(f"비용: 수수료 {cost.fee_rate * 100:g}% · 슬리피지 {cost.slippage * 100:g}% | "
+          f"손절 {bot.risk.stop_loss_pct or '-'}% · 익절 {bot.risk.take_profit_pct or '-'}%")
     print(f"예산 {bot.budget:,.0f}원 → {m['final_equity']:,.0f}원")
     labels = [
         ("총 수익률", "total_return_pct", "%"), ("연환산 수익률", "cagr_pct", "%"), ("최대 낙폭(MDD)", "mdd_pct", "%"),

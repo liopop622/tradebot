@@ -4,7 +4,9 @@
 - 시장가 신호(price 없음): 캔들 시가에 체결
 - 돌파 매수(BUY + price): 캔들 고가 >= price 이면 max(price, 시가)에 체결 (갭 상승이면 시가)
 - 손절/익절(RiskRules): 손절가·익절가에 체결, 갭으로 넘어가면 시가. 같은 캔들에서 둘 다
-  닿으면 손절을 먼저 본다 (보수적 가정). 진입한 캔들에서 저가가 손절가 아래면 손절로 본다.
+  닿으면 손절을 먼저 본다 (보수적 가정). 
+  진입한 캔들은 고가·저가가 진입 전에 나왔는지 알 수 없으므로 종가로만 판단한다
+  (종가가 손절가 이하면 진입 뒤 손절가를 지났다는 것이 확실하므로 손절가에 청산).
 - 모든 체결에 슬리피지(불리한 방향)와 수수료(매수·매도 양쪽)를 적용한다.
 - 업비트 최소 주문 금액(5,000원) 미만 매수는 하지 않는다.
 - 데이터 끝에 남은 포지션은 마지막 종가에 청산한다.
@@ -119,7 +121,7 @@ def run_backtest(
     for i in range(first, len(candles)):
         # 1) 손절/익절: 이전 캔들부터 들고 있던 포지션은 시가 갭부터 확인
         if open_trade is not None:
-            _check_risk(i, o, h, l, open_trade, risk, sell, gap_check=True)
+            _check_risk(i, o, h, l, c, open_trade, risk, sell, mode="gap")
 
         # 2) 전략 신호 (확정된 캔들 + 현재 시가만 전달)
         ctx = BarContext(
@@ -141,7 +143,7 @@ def run_backtest(
 
         # 3) 이번 캔들 안에서 손절/익절 (진입 캔들 포함)
         if open_trade is not None:
-            _check_risk(i, o, h, l, open_trade, risk, sell, gap_check=False)
+            _check_risk(i, o, h, l, c, open_trade, risk, sell, mode="entry_bar" if entry_bar == i else "intrabar")
 
         equity.append(cash + (open_trade.qty * c[i] if open_trade else 0.0))
 
@@ -154,18 +156,18 @@ def run_backtest(
     return BacktestResult(trades, eq, float(initial_capital), candles["close"].iloc[first:], interval, dict(strategy.params))
 
 
-def _check_risk(i, o, h, l, trade: Trade, risk: RiskRules, sell, *, gap_check: bool) -> None:
+def _check_risk(i, o, h, l, c, trade: Trade, risk: RiskRules, sell, *, mode: str) -> None:
     # 손절·익절 기준가는 슬리피지 반영 체결가
     ref = trade.entry_price
     stop = ref * (1 - risk.stop_loss_pct / 100) if risk.stop_loss_pct else None
     take = ref * (1 + risk.take_profit_pct / 100) if risk.take_profit_pct else None
-    if gap_check:
-        if stop is not None and o[i] <= stop:
-            sell(i, o[i], "stop_loss")
-        elif take is not None and o[i] >= take:
-            sell(i, o[i], "take_profit")
-        return
-    if stop is not None and l[i] <= stop:
-        sell(i, stop, "stop_loss")
-    elif take is not None and h[i] >= take:
-        sell(i, take, "take_profit")
+    if mode == "gap":
+        low, high, stop_px, take_px = o[i], o[i], o[i], o[i]
+    elif mode == "entry_bar":
+        low, high, stop_px, take_px = c[i], c[i], stop, take
+    else:
+        low, high, stop_px, take_px = l[i], h[i], stop, take
+    if stop is not None and low <= stop:
+        sell(i, stop_px, "stop_loss")
+    elif take is not None and high >= take:
+        sell(i, take_px, "take_profit")

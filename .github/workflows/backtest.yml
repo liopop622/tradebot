@@ -18,6 +18,9 @@ on:
         description: "파라미터 안정성·워크포워드 검증"
         type: boolean
         default: true
+      extra_args:
+        description: "추가 옵션 (원인 분석용, 예: --no-risk --fee-rate 0 --slippage 0)"
+        default: ""
       regimes:
         description: "연도별(국면별) 결과도 실행"
         type: boolean
@@ -42,6 +45,7 @@ jobs:
           BOTS: ${{ inputs.bots }}
           VALIDATE: ${{ inputs.validate }}
           REGIMES: ${{ inputs.regimes }}
+          EXTRA: ${{ inputs.extra_args }}
         run: |
           cp config/bots.example.yaml config/bots.yaml
           bot_args=""
@@ -51,16 +55,17 @@ jobs:
           val_args=""
           if [ "$VALIDATE" = "true" ]; then val_args="--validate"; fi
           {
+            echo "옵션: ${EXTRA:-없음}"
             echo "## 전체 기간 ($START ~ ${END:-오늘})"
             echo '```'
-            python -m tradebot backtest --config config/bots.yaml --start "$START" $end_args $bot_args $val_args || true
+            python -m tradebot backtest --config config/bots.yaml --start "$START" $end_args $bot_args $val_args $EXTRA || true
             echo '```'
             if [ "$REGIMES" = "true" ]; then
               y0=${START:0:4}; y1=$(date -u +%Y)
               for y in $(seq "$y0" "$y1"); do
                 echo "## $y 년"
                 echo '```'
-                python -m tradebot backtest --config config/bots.yaml --start "$y-01-01" --end "$((y+1))-01-01" $bot_args || true
+                python -m tradebot backtest --config config/bots.yaml --start "$y-01-01" --end "$((y+1))-01-01" $bot_args $EXTRA || true
                 echo '```'
               done
             fi

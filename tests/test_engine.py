@@ -59,6 +59,17 @@ def test_stop_loss_intrabar_and_gap():
     assert res.trades[0].exit_reason == "stop_loss" and res.trades[0].exit_price == 90
 
 
+def test_entry_bar_uses_close_for_stop():
+    # 진입 캔들 저가 99는 손절가 106.7 아래지만 진입 전에 나왔을 수 있으므로 손절로 보지 않는다
+    candles = make_candles([(100, 110, 90, 100), (100, 112, 99, 111), (111, 113, 110, 112), (112, 112, 112, 112)])
+    res = run_backtest(candles, vb(hold_bars=1), 1_000_000, NO_COST, RiskRules(stop_loss_pct=3))
+    assert res.trades[0].exit_reason == "time_exit"
+    # 종가가 손절가 아래면 진입 뒤 손절가를 지난 것이 확실하므로 손절
+    candles = make_candles([(100, 110, 90, 100), (100, 112, 99, 105), (105, 105, 104, 104)])
+    res = run_backtest(candles, vb(hold_bars=1), 1_000_000, NO_COST, RiskRules(stop_loss_pct=3))
+    assert res.trades[0].exit_reason == "stop_loss" and res.trades[0].exit_price == pytest.approx(110 * 0.97)
+
+
 def test_take_profit():
     candles = make_candles([(100, 110, 90, 100), (100, 112, 108, 111), (111, 120, 110, 119), (119, 119, 119, 119)])
     res = run_backtest(candles, vb(hold_bars=5), 1_000_000, NO_COST, RiskRules(take_profit_pct=5))
