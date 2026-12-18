@@ -2,6 +2,10 @@
 # 봇 하나 = 전략 + 코인 + 예산 + 리스크 규칙. 봇마다 현금과 포지션이 서로 독립입니다.
 # API 키는 여기 쓰지 말고 .env 에 넣습니다.
 #
+# 2026-12-18 백테스트 결과(2021-01~2026-12, 비용 반영):
+#   합격 = ETH_MA_SAFE 하나뿐 (모의 거래 중, config/paper.yaml 과 같은 설정).
+#   불합격 = 나머지 봇. 합격 설정과 비교하려고 남겨 둔 것이며 실거래에 쓰지 않습니다.
+#
 # 전략 공통 옵션: trend_ma (하락장 필터). 예: trend_ma: 120 이면 직전 종가가
 # 최근 120개 캔들 평균보다 낮을 때 신규 매수를 쉽니다. 0이면 끔.
 
@@ -9,7 +13,7 @@ mode: paper          # paper(모의) | live(실거래). 기본은 paper
 
 cost:
   fee_rate: 0.0005   # 수수료 0.05% (매수·매도 양쪽)
-  slippage: 0.001    # 슬리피지 0.1%
+  slippage: 0.0005   # 슬리피지 0.05% (호가창 실측: BTC 0.02%, ETH 0.03%)
 
 criteria:            # 백테스트 합격 조건 (docs/SPEC.md F4)
   min_expectancy_pct: 0.0
@@ -22,7 +26,16 @@ criteria:            # 백테스트 합격 조건 (docs/SPEC.md F4)
 # 고를 때 필요한 최소 거래 수 (거래가 드문 전략은 작게).
 
 bots:
-  # ---- 변동성 돌파: 어제 움직인 폭의 k배 이상 오르면 사고 다음 날 시가에 판다
+  # ---- 합격: 이동평균 교차 + 투자 비중 30% + 추적 손절 10% (손절 12%)
+  - name: ETH_MA_SAFE
+    market: KRW-ETH
+    interval: day
+    budget: 100000   # 실전 예정 금액 10만 원 기준
+    strategy: {name: ma_cross, params: {short: 20, long: 60}}
+    risk: {stop_loss_pct: 12, trailing_stop_pct: 10, position_pct: 30}
+    walk_forward: {train_bars: 365, test_bars: 90, grid: {short: [10, 20, 30], long: [50, 60, 90, 120]}, min_train_trades: 3}
+
+  # ---- [불합격: 비용에 잠식] 변동성 돌파: 어제 움직인 폭의 k배 이상 오르면 사고 다음 날 시가에 판다
   - name: BTC_VB
     market: KRW-BTC
     interval: day
@@ -39,7 +52,7 @@ bots:
     risk: {stop_loss_pct: 4}
     walk_forward: {train_bars: 365, test_bars: 90, grid: {k: [0.3, 0.4, 0.5, 0.6, 0.7]}}
 
-  # ---- 이동평균 교차: 단기 평균이 장기 평균 위면 보유, 아래로 내려가면 판다
+  # ---- [불합격: 비중 100%라 MDD 39~50%] 이동평균 교차: 단기 평균이 장기 평균 위면 보유, 아래로 내려가면 판다
   - name: BTC_MA
     market: KRW-BTC
     interval: day
@@ -56,7 +69,7 @@ bots:
     risk: {stop_loss_pct: 12}
     walk_forward: {train_bars: 365, test_bars: 90, grid: {short: [10, 20, 30], long: [50, 60, 90, 120]}, min_train_trades: 3}
 
-  # ---- RSI 반등: 과매도(RSI < 30)에서 사고 과매수(RSI > 70)에서 판다
+  # ---- [불합격: 모든 설정에서 손실] RSI 반등: 과매도(RSI < 30)에서 사고 과매수(RSI > 70)에서 판다
   - name: BTC_RSI
     market: KRW-BTC
     interval: day

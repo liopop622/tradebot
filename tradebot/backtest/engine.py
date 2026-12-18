@@ -27,7 +27,7 @@ MIN_ORDER_KRW = 5000.0
 @dataclass(frozen=True)
 class CostModel:
     fee_rate: float = 0.0005  # 업비트 KRW 마켓 기본 0.05%
-    slippage: float = 0.001  # 0.1%
+    slippage: float = 0.0005  # 0.05% (호가창 실측 최대값 기준)
 
 
 @dataclass(frozen=True)

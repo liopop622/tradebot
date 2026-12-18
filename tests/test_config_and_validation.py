@@ -9,11 +9,12 @@ from tradebot.cli import main
 def test_example_config_loads():
     cfg = load_config("config/bots.example.yaml")
     assert cfg.mode == "paper"
-    assert [b.name for b in cfg.bots] == ["BTC_VB", "ETH_VB", "BTC_MA", "ETH_MA", "BTC_RSI", "ETH_RSI"]
+    assert [b.name for b in cfg.bots] == ["ETH_MA_SAFE", "BTC_VB", "ETH_VB", "BTC_MA", "ETH_MA", "BTC_RSI", "ETH_RSI"]
     b = cfg.bot("ETH_MA")
     assert b.market == "KRW-ETH" and b.strategy == "ma_cross" and b.params == {"short": 20, "long": 60}
     assert b.risk.stop_loss_pct == 12 and all(x.enabled for x in cfg.bots)
-    assert cfg.cost.fee_rate == 0.0005 and cfg.criteria.min_profit_factor == 1.3
+    assert cfg.bot("ETH_MA_SAFE").risk.trailing_stop_pct == 10 and cfg.bot("ETH_MA_SAFE").risk.position_pct == 30
+    assert cfg.cost.fee_rate == 0.0005 and cfg.cost.slippage == 0.0005 and cfg.criteria.min_profit_factor == 1.3
 
 
 @pytest.mark.parametrize("bad", [
