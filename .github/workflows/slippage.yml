@@ -1,0 +1,35 @@
+name: slippage
+
+# 업비트 호가창(공개 API)으로 주문 금액별 예상 슬리피지를 잰다.
+on:
+  workflow_dispatch:
+    inputs:
+      markets:
+        description: "마켓 (공백 구분)"
+        default: "KRW-BTC KRW-ETH"
+      amount:
+        description: "주문 금액 (원)"
+        default: "100000"
+      samples:
+        description: "측정 횟수"
+        default: "20"
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 측정
+        shell: bash
+        env:
+          MARKETS: ${{ inputs.markets }}
+          AMOUNT: ${{ inputs.amount }}
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          python -m tradebot slippage $MARKETS --amount "$AMOUNT" --samples "$SAMPLES" | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

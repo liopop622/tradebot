@@ -34,6 +34,7 @@ class CostModel:
 class RiskRules:
     stop_loss_pct: float | None = None  # 예: 3 -> 진입가 대비 -3%
     take_profit_pct: float | None = None  # 예: 5 -> 진입가 대비 +5%
+    trailing_stop_pct: float | None = None  # 예: 10 -> 보유 중 최고가 대비 -10%에서 매도
     position_pct: float = 100.0  # 매수 시 현재 현금의 몇 %를 쓸지
 
 
@@ -49,6 +50,7 @@ class Trade:
     exit_reason: str = ""
     fees: float = 0.0  # 매수·매도 수수료 합계 (원)
     slippage_cost: float = 0.0  # 슬리피지로 불리하게 체결된 금액 합계 (원)
+    peak: float = 0.0  # 보유 중 확정된 최고가 (추적 손절 기준)
 
     @property
     def pnl(self) -> float:
@@ -91,6 +93,7 @@ def run_backtest(
     if first >= len(candles):
         raise ValueError("워밍업 이후 남은 캔들이 없습니다.")
 
+    strategy.prepare(candles)
     cash = float(initial_capital)
     trades: list[Trade] = []
     open_trade: Trade | None = None
@@ -139,6 +142,7 @@ def run_backtest(
             in_position=open_trade is not None,
             entry_price=open_trade.entry_price if open_trade else None,
             bars_held=(i - entry_bar) if open_trade else 0,
+            i=i,
         )
         for sig in strategy.on_bar(ctx):
             if sig.action is Action.SELL and open_trade is not None:
@@ -151,8 +155,13 @@ def run_backtest(
 
         # 3) 이번 캔들 안에서 손절/익절 (진입 캔들 포함)
         if open_trade is not None:
-            _check_risk(i, o, h, l, c, open_trade, risk, sell, 
+            _check_risk(i, o, h, l, c, open_trade, risk, sell,
                         mode="entry_bar" if entry_bar == i and not entry_at_open else "intrabar")
+
+        # 4) 추적 손절 기준 최고가 갱신. 캔들 중간 진입이면 진입 뒤 확실한 가격(종가)만 반영
+        if open_trade is not None:
+            seen_high = c[i] if (entry_bar == i and not entry_at_open) else h[i]
+            open_trade.peak = max(open_trade.peak, seen_high, open_trade.entry_price)
 
         equity.append(cash + (open_trade.qty * c[i] if open_trade else 0.0))
 
@@ -169,6 +178,11 @@ def _check_risk(i, o, h, l, c, trade: Trade, risk: RiskRules, sell, *, mode: str
     # 손절·익절 기준가는 슬리피지 반영 체결가
     ref = trade.entry_price
     stop = ref * (1 - risk.stop_loss_pct / 100) if risk.stop_loss_pct else None
+    stop_reason = "stop_loss"
+    if risk.trailing_stop_pct and trade.peak > 0:
+        trail = trade.peak * (1 - risk.trailing_stop_pct / 100)
+        if stop is None or trail > stop:
+            stop, stop_reason = trail, "trailing_stop"
     take = ref * (1 + risk.take_profit_pct / 100) if risk.take_profit_pct else None
     if mode == "gap":
         low, high, stop_px, take_px = o[i], o[i], o[i], o[i]
@@ -177,6 +191,6 @@ def _check_risk(i, o, h, l, c, trade: Trade, risk: RiskRules, sell, *, mode: str
     else:
         low, high, stop_px, take_px = l[i], h[i], stop, take
     if stop is not None and low <= stop:
-        sell(i, stop_px, "stop_loss")
+        sell(i, stop_px, stop_reason)
     elif take is not None and high >= take:
         sell(i, take_px, "take_profit")

@@ -2,6 +2,7 @@ name: backtest
 
 # GitHub 서버에서 업비트 공개 시세로 백테스트를 돌린다 (API 키·주문 없음).
 # Actions 탭 → backtest → Run workflow 로 수동 실행.
+# 봇마다 별도 작업으로 동시에 돌리고, 받은 캔들은 캐시에 저장해 다음 실행에서 재사용한다.
 on:
   workflow_dispatch:
     inputs:
@@ -21,17 +22,24 @@ on:
         description: "파라미터 안정성·워크포워드 검증"
         type: boolean
         default: true
-      extra_args:
-        description: "추가 옵션 (원인 분석용, 예: --no-risk --fee-rate 0 --slippage 0)"
-        default: ""
       regimes:
         description: "연도별(국면별) 결과도 실행"
         type: boolean
-        default: true
+        default: false
+      extra_args:
+        description: "추가 옵션 (예: --param trend_ma=120 --trailing-stop 10 --position-pct 50)"
+        default: ""
+      label:
+        description: "실행 이름 (결과 구분용, 선택)"
+        default: ""
+
+run-name: "backtest ${{ inputs.label }} ${{ inputs.interval }} ${{ inputs.start }} ${{ inputs.extra_args }}"
 
 jobs:
-  backtest:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      bots: ${{ steps.list.outputs.bots }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,49 +47,77 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: 업비트 접속 확인
-        run: python -m tradebot ticker KRW-BTC KRW-ETH
+      - id: list
+        env:
+          BOTS: ${{ inputs.bots }}
+        run: |
+          if [ -n "$BOTS" ]; then
+            json=$(python -c 'import json,sys; print(json.dumps(sys.argv[1:]))' $BOTS)
+          else
+            json=$(python -m tradebot backtest --config config/bots.example.yaml --list-bots)
+          fi
+          echo "bots=$json" >> "$GITHUB_OUTPUT"
+
+  backtest:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        bot: ${{ fromJson(needs.plan.outputs.bots) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 캔들 캐시 불러오기
+        uses: actions/cache@v4
+        with:
+          path: data/candles
+          key: candles-${{ matrix.bot }}-${{ inputs.interval || 'cfg' }}-${{ github.run_id }}
+          restore-keys: |
+            candles-${{ matrix.bot }}-${{ inputs.interval || 'cfg' }}-
       - name: 백테스트
         shell: bash  # pipefail 포함: tee 앞의 실행 오류가 단계 실패로 이어지게
         env:
+          BOT: ${{ matrix.bot }}
           START: ${{ inputs.start }}
           END: ${{ inputs.end }}
-          BOTS: ${{ inputs.bots }}
           VALIDATE: ${{ inputs.validate }}
           REGIMES: ${{ inputs.regimes }}
           EXTRA: ${{ inputs.extra_args }}
           INTERVAL: ${{ inputs.interval }}
         run: |
           cp config/bots.example.yaml config/bots.yaml
-          bot_args=""
-          for b in $BOTS; do bot_args="$bot_args --bot $b"; done
           end_args=""
           if [ -n "$END" ]; then end_args="--end $END"; fi
+          if [ -n "$INTERVAL" ]; then EXTRA="$EXTRA --interval $INTERVAL"; fi
           # 종료 코드 3 = 합격 조건 미달(정상). 그 밖의 실패는 실행 오류로 워크플로를 실패시킨다.
           bt() {
             rc=0
-            python -m tradebot backtest --config config/bots.yaml "$@" || rc=$?
+            python -m tradebot backtest --config config/bots.yaml --bot "$BOT" "$@" || rc=$?
             if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then echo "실행 오류 (종료 코드 $rc)"; exit "$rc"; fi
           }
-          if [ -n "$INTERVAL" ]; then EXTRA="$EXTRA --interval $INTERVAL"; fi
           val_args=""
           if [ "$VALIDATE" = "true" ]; then val_args="--validate"; fi
           {
             echo "옵션: ${EXTRA:-없음}"
-            echo "## 전체 기간 ($START ~ ${END:-오늘})"
+            echo "## $BOT 전체 기간 ($START ~ ${END:-오늘})"
             echo '```'
-            bt --start "$START" $end_args $bot_args $val_args $EXTRA
+            bt --start "$START" $end_args $val_args $EXTRA
             echo '```'
             if [ "$REGIMES" = "true" ]; then
               y0=${START:0:4}; y1=$(date -u +%Y)
               if [ -n "$END" ]; then y1=${END:0:4}; fi
               for y in $(seq "$y0" "$y1"); do
                 if [ -n "$END" ] && ! [[ "$y-01-01" < "$END" ]]; then break; fi
-                echo "## $y 년"
+                echo "## $BOT $y 년"
                 echo '```'
                 y_end="$((y+1))-01-01"
                 if [ -n "$END" ] && [[ "$END" < "$y_end" ]]; then y_end="$END"; fi
-                bt --start "$y-01-01" --end "$y_end" $bot_args $EXTRA
+                bt --start "$y-01-01" --end "$y_end" $EXTRA
                 echo '```'
               done
             fi
@@ -89,7 +125,5 @@ jobs:
           cat result.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: backtest-result
-          path: |
-            result.md
-            data/candles/
+          name: backtest-result-${{ matrix.bot }}
+          path: result.md

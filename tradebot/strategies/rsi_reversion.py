@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 
 from .base import Action, BarContext, Signal, Strategy, register
-from .indicators import RSI_LOOKBACK_FACTOR, rsi
+from .indicators import RSI_LOOKBACK_FACTOR, rsi_series
 
 
 @register("rsi")
@@ -21,8 +21,11 @@ class RSIReversion(Strategy):
         # Wilder 평균이 안정되도록 indicators.rsi 가 쓰는 구간만큼 확보
         return int(self.params["period"]) * RSI_LOOKBACK_FACTOR + 1
 
+    def features(self, candles):
+        return {"rsi": rsi_series(candles["close"], int(self.params["period"])).shift(1).to_numpy(float)}
+
     def generate(self, ctx: BarContext) -> list[Signal]:
-        value = rsi(ctx.history["close"], int(self.params["period"]))
+        value = self.value(ctx, "rsi")
         if math.isnan(value):
             return []
         if not ctx.in_position and value < float(self.params["buy_below"]):

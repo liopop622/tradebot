@@ -11,10 +11,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, ClassVar
 
+import numpy as np
 import pandas as pd
 
 
@@ -44,6 +45,7 @@ class BarContext:
     in_position: bool
     entry_price: float | None = None
     bars_held: int = 0
+    i: int = -1  # 엔진이 prepare() 한 캔들 표에서 지금 캔들의 위치 (-1 = 모름)
 
 
 # 모든 전략에 공통으로 붙는 파라미터
@@ -73,23 +75,40 @@ class Strategy(ABC):
     def warmup(self) -> int:
         return max(self.min_history, int(self.params["trend_ma"]))
 
+    def features(self, candles: pd.DataFrame) -> dict[str, np.ndarray]:
+        """지표를 한 번에 계산해 둔다 (속도용). 반환하는 배열의 i번째 값은 반드시 i번째 캔들
+        이전(0..i-1)의 확정된 데이터만으로 계산해야 한다. 보통 계산 후 .shift(1) 하면 된다."""
+        return {}
+
     @abstractmethod
     def generate(self, ctx: BarContext) -> list[Signal]:
-        """전략 고유 규칙. 실행할 주문 의도를 순서대로 반환 (없으면 빈 리스트)."""
+        """전략 고유 규칙. 실행할 주문 의도를 순서대로 반환 (없으면 빈 리스트).
+        지표 값은 self.value(ctx, "이름") 으로 읽는다."""
+
+    def prepare(self, candles: pd.DataFrame) -> None:
+        """엔진이 백테스트 시작 전에 한 번 호출한다."""
+        f = self.features(candles)
+        n = int(self.params["trend_ma"])
+        if n > 0:
+            close = candles["close"]
+            f["_downtrend"] = (close <= close.rolling(n).mean()).shift(1, fill_value=False).to_numpy(bool)
+        self._features = f
+        self._prepared_len = len(candles)
+
+    def value(self, ctx: BarContext, name: str) -> float:
+        return float(self._features[name][ctx.i])
 
     def on_bar(self, ctx: BarContext) -> list[Signal]:
         """캔들이 열릴 때 엔진이 호출한다. 공통 필터를 적용한 뒤 신호를 돌려준다."""
+        if ctx.i < 0:
+            # prepare 없이 호출된 경우 (실시간 운용 등): 지금까지의 캔들 + 현재 캔들 자리로 계산
+            ctx = replace(ctx, i=len(ctx.history))
+            current = pd.DataFrame({"open": [ctx.open]}, index=[ctx.time]).reindex(columns=ctx.history.columns)
+            self.prepare(pd.concat([ctx.history, current]))
         signals = self.generate(ctx)
-        if self._downtrend(ctx):
+        if "_downtrend" in self._features and self._features["_downtrend"][ctx.i]:
             signals = [s for s in signals if s.action is not Action.BUY]
         return signals
-
-    def _downtrend(self, ctx: BarContext) -> bool:
-        n = int(self.params["trend_ma"])
-        if n <= 0:
-            return False
-        closes = ctx.history["close"]
-        return float(closes.iloc[-1]) <= float(closes.iloc[-n:].mean())
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.params})"

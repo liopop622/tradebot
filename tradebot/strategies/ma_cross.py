@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from .base import Action, BarContext, Signal, Strategy, register
-from .indicators import sma
 
 
 @register("ma_cross")
@@ -23,10 +22,15 @@ class MovingAverageCross(Strategy):
     def min_history(self) -> int:
         return int(self.params["long"])
 
+    def features(self, candles):
+        close = candles["close"]
+        return {
+            "short": close.rolling(int(self.params["short"])).mean().shift(1).to_numpy(float),
+            "long": close.rolling(int(self.params["long"])).mean().shift(1).to_numpy(float),
+        }
+
     def generate(self, ctx: BarContext) -> list[Signal]:
-        closes = ctx.history["close"]
-        short = sma(closes, int(self.params["short"]))
-        long = sma(closes, int(self.params["long"]))
+        short, long = self.value(ctx, "short"), self.value(ctx, "long")
         if not ctx.in_position and short > long:
             return [Signal(Action.BUY, reason="golden_cross")]
         if ctx.in_position and short < long:

@@ -61,9 +61,16 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--end", type=_date)
     f.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
 
+    sl = sub.add_parser("slippage", help="호가창으로 예상 슬리피지 측정")
+    sl.add_argument("markets", nargs="+")
+    sl.add_argument("--amount", type=float, default=100_000, help="주문 금액 (원)")
+    sl.add_argument("--samples", type=int, default=10)
+    sl.add_argument("--every", type=float, default=3.0, help="측정 간격 (초)")
+
     b = sub.add_parser("backtest", help="백테스트 실행과 합격 판정")
     b.add_argument("--config", type=Path, help="봇 설정 YAML")
     b.add_argument("--bot", action="append", help="특정 봇만 (여러 번 지정 가능)")
+    b.add_argument("--list-bots", action="store_true", help="켜진 봇 이름을 JSON 으로 출력하고 끝 (워크플로용)")
     b.add_argument("--start", type=_date)
     b.add_argument("--end", type=_date)
     b.add_argument("--validate", action="store_true", help="파라미터 안정성·워크포워드 검증도 실행")
@@ -78,12 +85,24 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--fee-rate", type=float, help="수수료 덮어쓰기 (원인 분석용, 예: 0)")
     b.add_argument("--slippage", type=float, help="슬리피지 덮어쓰기 (원인 분석용, 예: 0)")
     b.add_argument("--no-risk", action="store_true", help="손절·익절 끄기 (원인 분석용)")
+    b.add_argument("--stop-loss", type=float, help="손절 %% 덮어쓰기 (0 = 끔)")
+    b.add_argument("--trailing-stop", type=float, help="추적 손절 %% 덮어쓰기 (0 = 끔)")
+    b.add_argument("--position-pct", type=float, help="투자 비중 %% 덮어쓰기 (예: 50)")
 
     args = ap.parse_args(argv)
 
     if args.cmd == "ticker":
         for row in UpbitClient().get_ticker(args.markets):
             print(f"{row['market']}: {row['trade_price']:,.0f}원 ({row['signed_change_rate'] * 100:+.2f}%)")
+        return 0
+
+    if args.cmd == "slippage":
+        from tradebot.data.slippage import measure
+        res = measure(UpbitClient(), args.markets, args.amount, args.samples, args.every)
+        print(f"주문 금액 {args.amount:,.0f}원, {args.samples}회 측정 (중간가격 대비, 스프레드 절반 포함)")
+        for m, r in res.items():
+            print(f"  {m}: 매수 평균 {r['buy_avg'] * 100:.4f}% (최대 {r['buy_max'] * 100:.4f}%), "
+                  f"매도 평균 {r['sell_avg'] * 100:.4f}% (최대 {r['sell_max'] * 100:.4f}%)")
         return 0
 
     if args.cmd == "fetch":
@@ -106,9 +125,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.config:
         ap.error("--config 또는 --csv 가 필요합니다.")
-    if not args.start:
+    if not args.start and not args.list_bots:
         ap.error("--start 가 필요합니다.")
     cfg = load_config(args.config)
+    if args.list_bots:
+        print(json.dumps([b.name for b in cfg.bots if b.enabled]))
+        return 0
     bots = [cfg.bot(n) for n in args.bot] if args.bot else [b for b in cfg.bots if b.enabled]
     client = UpbitClient()
     all_ok = True
@@ -145,9 +167,15 @@ def _override_cost(cost: CostModel, args) -> CostModel:
 
 
 def _override_risk(bot: BotConfig, args) -> BotConfig:
-    if not args.no_risk:
-        return bot
-    return dataclasses.replace(bot, risk=RiskRules(position_pct=bot.risk.position_pct))
+    risk = RiskRules(position_pct=bot.risk.position_pct) if args.no_risk else bot.risk
+    changes = {}
+    if args.stop_loss is not None:
+        changes["stop_loss_pct"] = args.stop_loss or None
+    if args.trailing_stop is not None:
+        changes["trailing_stop_pct"] = args.trailing_stop or None
+    if args.position_pct is not None:
+        changes["position_pct"] = args.position_pct
+    return dataclasses.replace(bot, risk=dataclasses.replace(risk, **changes))
 
 
 def _fmt(v: float) -> str:
@@ -165,7 +193,8 @@ def _run_bot(bot: BotConfig, candles: pd.DataFrame, cost: CostModel, criteria: C
     print(f"\n=== 봇 {bot.name} | {bot.market} {bot.interval} | {bot.strategy} {json.dumps(res.params)} ===")
     print(f"기간: {res.equity.index[0]:%Y-%m-%d} ~ {res.equity.index[-1]:%Y-%m-%d} ({len(res.equity)}개 캔들)")
     print(f"비용: 수수료 {cost.fee_rate * 100:g}% · 슬리피지 {cost.slippage * 100:g}% | "
-          f"손절 {bot.risk.stop_loss_pct or '-'}% · 익절 {bot.risk.take_profit_pct or '-'}%")
+          f"손절 {bot.risk.stop_loss_pct or '-'}% · 추적손절 {bot.risk.trailing_stop_pct or '-'}% · "
+          f"익절 {bot.risk.take_profit_pct or '-'}% · 투자비중 {bot.risk.position_pct:g}%")
     print(f"예산 {bot.budget:,.0f}원 → {m['final_equity']:,.0f}원")
     labels = [
         ("총 수익률", "total_return_pct", "%"), ("연환산 수익률", "cagr_pct", "%"), ("최대 낙폭(MDD)", "mdd_pct", "%"),
