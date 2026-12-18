@@ -1,16 +1,15 @@
 """업비트 REST API 클라이언트 (requests + PyJWT 직접 구현).
 
 - 시세 조회(인증 불필요): 마켓 목록, 현재가, 호가, 분/일/주 캔들
-- 계정 조회(인증 필요): 보유 자산
 - 요청 수 제한을 지키도록 요청 간격을 두고, 429·5xx·네트워크 오류는 재시도한다.
 
-주문 기능은 아직 넣지 않았다 (F3 모의 거래·F5 리스크 관리 이후 추가 예정).
+계정 조회·주문(인증 필요)은 아직 넣지 않았다. _auth_header 는 그때 쓸 JWT 서명 함수다.
+API 키·주문 관련 변경은 사용자 확인을 받은 별도 PR로 추가한다.
 """
 
 from __future__ import annotations
 
 import hashlib
-import os
 import threading
 import time
 import uuid
@@ -74,8 +73,8 @@ class UpbitClient:
         backoff: float = 0.5,
         timeout: float = 10.0,
     ):
-        self.access_key = access_key or os.environ.get("UPBIT_ACCESS_KEY")
-        self.secret_key = secret_key or os.environ.get("UPBIT_SECRET_KEY")
+        self.access_key = access_key
+        self.secret_key = secret_key
         self.session = session or requests.Session()
         self.limiter = _RateLimiter(requests_per_second)
         self.max_retries = max_retries
@@ -85,7 +84,7 @@ class UpbitClient:
     # ------------------------------------------------------------------ 공통
     def _auth_header(self, params: dict[str, Any] | None) -> dict[str, str]:
         if not (self.access_key and self.secret_key):
-            raise UpbitAPIError(0, "API 키가 없습니다. UPBIT_ACCESS_KEY / UPBIT_SECRET_KEY 를 설정하세요.")
+            raise UpbitAPIError(0, "API 키가 없습니다.")
         payload: dict[str, Any] = {"access_key": self.access_key, "nonce": str(uuid.uuid4())}
         if params:
             query = urlencode(params, doseq=True).encode()
@@ -141,11 +140,6 @@ class UpbitClient:
         if to:
             params["to"] = to
         return self._request("GET", CANDLE_PATHS[interval], params)
-
-    # -------------------------------------------------------------- 계정 조회
-    def get_accounts(self) -> list[dict]:
-        """보유 자산 조회 (인증 필요, 조회 권한만 있으면 됨)."""
-        return self._request("GET", "accounts", auth=True)
 
 
 def _join(markets: str | list[str]) -> str:

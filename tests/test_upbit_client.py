@@ -73,11 +73,3 @@ def test_auth_header_with_query_hash():
     assert payload["access_key"] == "ak"
     assert payload["query_hash"] == hashlib.sha512(urlencode(params, doseq=True).encode()).hexdigest()
     assert payload["query_hash_alg"] == "SHA512"
-
-
-def test_accounts_requires_keys(monkeypatch):
-    monkeypatch.delenv("UPBIT_ACCESS_KEY", raising=False)
-    monkeypatch.delenv("UPBIT_SECRET_KEY", raising=False)
-    c = UpbitClient(session=FakeSession([]), backoff=0)
-    with pytest.raises(UpbitAPIError, match="API 키"):
-        c.get_accounts()
