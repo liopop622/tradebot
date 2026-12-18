@@ -13,7 +13,7 @@ on:
         default: ""
       bots:
         description: "봇 이름 (공백으로 구분, 비우면 켜진 봇 전체)"
-        default: "A B"
+        default: ""
       validate:
         description: "파라미터 안정성·워크포워드 검증"
         type: boolean

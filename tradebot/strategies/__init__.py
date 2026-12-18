@@ -8,6 +8,6 @@
 """
 
 from .base import Action, BarContext, Signal, Strategy, create_strategy, register, registered_strategies
-from . import volatility_breakout  # noqa: F401  (등록용 import)
+from . import ma_cross, rsi_reversion, volatility_breakout  # noqa: F401  (등록용 import)
 
 __all__ = ["Action", "BarContext", "Signal", "Strategy", "create_strategy", "register", "registered_strategies"]

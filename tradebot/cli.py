@@ -43,6 +43,10 @@ def _parse_value(v: str):
     return v
 
 
+def _parse_params(items: list[str]) -> dict:
+    return {k: _parse_value(v) for k, v in (p.split("=", 1) for p in items)}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tradebot")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -65,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--validate", action="store_true", help="파라미터 안정성·워크포워드 검증도 실행")
     b.add_argument("--csv", type=Path, help="설정 없이 CSV 하나로 실행")
     b.add_argument("--strategy", default="volatility_breakout", choices=registered_strategies())
-    b.add_argument("--param", action="append", default=[], help="key=value")
+    b.add_argument("--param", action="append", default=[],
+                   help="전략 파라미터 key=value. --config 와 함께 쓰면 선택한 모든 봇에 덮어씀 (예: trend_ma=120)")
     b.add_argument("--interval", default="day")
     b.add_argument("--budget", type=float, default=1_000_000)
     b.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
@@ -90,9 +95,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # backtest
     if args.csv:
-        params = dict(p.split("=", 1) for p in args.param)
-        bot = BotConfig("csv", args.csv.stem, args.interval, args.budget, args.strategy,
-                        {k: _parse_value(v) for k, v in params.items()})
+        bot = BotConfig("csv", args.csv.stem, args.interval, args.budget, args.strategy, _parse_params(args.param))
         candles = load_candles(args.csv)
         if args.start:
             candles = candles[candles.index >= pd.Timestamp(args.start, tz="UTC")]
@@ -112,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     all_ok = True
     for bot in bots:
         candles = get_candles_cached(client, bot.market, bot.interval, args.start, args.end, args.data_dir)
+        if args.param:
+            bot = dataclasses.replace(bot, params={**bot.params, **_parse_params(args.param)})
         all_ok &= _run_bot(_override_risk(bot, args), candles, _override_cost(cfg.cost, args), cfg.criteria,
                            args.validate, args.trades)
     return 0 if all_ok else EXIT_FAILED_CRITERIA
