@@ -14,5 +14,7 @@
   "last_bar": "2026-12-18T00:00:00+00:00",
   "last_equity_date": "2026-12-18",
   "bars_held": 0,
-  "trades": 0
+  "trades": 0,
+  "pending_buy": null,
+  "pending_until": null
 }
