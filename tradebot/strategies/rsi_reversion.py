@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 
 from .base import Action, BarContext, Signal, Strategy, register
-from .indicators import rsi
+from .indicators import RSI_LOOKBACK_FACTOR, rsi
 
 
 @register("rsi")
@@ -18,7 +18,8 @@ class RSIReversion(Strategy):
 
     @property
     def min_history(self) -> int:
-        return int(self.params["period"]) + 1
+        # Wilder 평균이 안정되도록 indicators.rsi 가 쓰는 구간만큼 확보
+        return int(self.params["period"]) * RSI_LOOKBACK_FACTOR + 1
 
     def generate(self, ctx: BarContext) -> list[Signal]:
         value = rsi(ctx.history["close"], int(self.params["period"]))
