@@ -16,10 +16,10 @@ class VolatilityBreakout(Strategy):
     default_params = {"k": 0.5, "ma_period": 0, "hold_bars": 1}
 
     @property
-    def warmup(self) -> int:
+    def min_history(self) -> int:
         return max(1, int(self.params["ma_period"]))
 
-    def on_bar(self, ctx: BarContext) -> list[Signal]:
+    def generate(self, ctx: BarContext) -> list[Signal]:
         signals: list[Signal] = []
         in_position = ctx.in_position
         if in_position and ctx.bars_held >= int(self.params["hold_bars"]):

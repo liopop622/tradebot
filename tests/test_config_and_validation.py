@@ -9,10 +9,10 @@ from tradebot.cli import main
 def test_example_config_loads():
     cfg = load_config("config/bots.example.yaml")
     assert cfg.mode == "paper"
-    assert [b.name for b in cfg.bots] == ["A", "B", "C"]
-    b = cfg.bot("B")
-    assert b.market == "KRW-ETH" and b.params == {"k": 0.4, "ma_period": 5} and b.risk.stop_loss_pct == 4
-    assert not cfg.bot("C").enabled
+    assert [b.name for b in cfg.bots] == ["BTC_VB", "ETH_VB", "BTC_MA", "ETH_MA", "BTC_RSI", "ETH_RSI"]
+    b = cfg.bot("ETH_MA")
+    assert b.market == "KRW-ETH" and b.strategy == "ma_cross" and b.params == {"short": 20, "long": 60}
+    assert b.risk.stop_loss_pct == 12 and all(x.enabled for x in cfg.bots)
     assert cfg.cost.fee_rate == 0.0005 and cfg.criteria.min_profit_factor == 1.3
 
 

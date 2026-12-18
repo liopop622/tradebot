@@ -37,7 +37,7 @@ class FixedStopBuy(Strategy):
 
     default_params = {"price": 110.0}
 
-    def on_bar(self, ctx):
+    def generate(self, ctx):
         return [] if ctx.in_position else [Signal(Action.BUY, price=self.params["price"])]
 
 

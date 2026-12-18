@@ -46,24 +46,50 @@ class BarContext:
     bars_held: int = 0
 
 
+# 모든 전략에 공통으로 붙는 파라미터
+COMMON_PARAMS: dict[str, Any] = {
+    # 하락장 필터: 0보다 크면 직전 종가가 최근 trend_ma개 종가 평균보다 높을 때만 신규 매수
+    "trend_ma": 0,
+}
+
+
 class Strategy(ABC):
     name: ClassVar[str] = ""
     default_params: ClassVar[dict[str, Any]] = {}
 
     def __init__(self, **params: Any):
-        unknown = set(params) - set(self.default_params)
+        allowed = {**COMMON_PARAMS, **self.default_params}
+        unknown = set(params) - set(allowed)
         if unknown:
             raise ValueError(f"{self.name}: 알 수 없는 파라미터 {sorted(unknown)}")
-        self.params: dict[str, Any] = {**self.default_params, **params}
+        self.params: dict[str, Any] = {**allowed, **params}
+
+    @property
+    def min_history(self) -> int:
+        """전략 자체 신호 계산에 필요한 최소 확정 캔들 수."""
+        return 1
 
     @property
     def warmup(self) -> int:
-        """신호 계산에 필요한 최소 확정 캔들 수."""
-        return 1
+        return max(self.min_history, int(self.params["trend_ma"]))
 
     @abstractmethod
+    def generate(self, ctx: BarContext) -> list[Signal]:
+        """전략 고유 규칙. 실행할 주문 의도를 순서대로 반환 (없으면 빈 리스트)."""
+
     def on_bar(self, ctx: BarContext) -> list[Signal]:
-        """캔들이 열릴 때 호출된다. 실행할 주문 의도를 순서대로 반환 (없으면 빈 리스트)."""
+        """캔들이 열릴 때 엔진이 호출한다. 공통 필터를 적용한 뒤 신호를 돌려준다."""
+        signals = self.generate(ctx)
+        if self._downtrend(ctx):
+            signals = [s for s in signals if s.action is not Action.BUY]
+        return signals
+
+    def _downtrend(self, ctx: BarContext) -> bool:
+        n = int(self.params["trend_ma"])
+        if n <= 0:
+            return False
+        closes = ctx.history["close"]
+        return float(closes.iloc[-1]) <= float(closes.iloc[-n:].mean())
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.params})"
