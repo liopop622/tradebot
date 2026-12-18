@@ -1,0 +1,93 @@
+"""전략 공통 인터페이스와 등록소.
+
+전략은 매 캔들이 열릴 때 호출된다. 전략이 볼 수 있는 것은
+- history: 이미 확정된(끝난) 캔들들
+- open:    지금 막 열린 캔들의 시가
+- 현재 포지션 정보
+뿐이므로, 구조적으로 미래 데이터를 참조할 수 없다.
+백테스트·모의 거래·실거래가 모두 같은 on_bar() 를 호출한다.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, ClassVar
+
+import pandas as pd
+
+
+class Action(str, Enum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+@dataclass(frozen=True)
+class Signal:
+    """주문 의도.
+
+    price가 없으면 지금(캔들 시가)에 시장가로 체결한다.
+    BUY에 price가 있으면 '돌파 매수(stop 주문)': 가격이 price 이상으로 오르면 그 가격에 매수.
+    """
+
+    action: Action
+    price: float | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class BarContext:
+    time: pd.Timestamp  # 지금 열린 캔들의 시작 시각
+    open: float  # 지금 열린 캔들의 시가
+    history: pd.DataFrame  # 확정된 캔들 (open, high, low, close, volume, value)
+    in_position: bool
+    entry_price: float | None = None
+    bars_held: int = 0
+
+
+class Strategy(ABC):
+    name: ClassVar[str] = ""
+    default_params: ClassVar[dict[str, Any]] = {}
+
+    def __init__(self, **params: Any):
+        unknown = set(params) - set(self.default_params)
+        if unknown:
+            raise ValueError(f"{self.name}: 알 수 없는 파라미터 {sorted(unknown)}")
+        self.params: dict[str, Any] = {**self.default_params, **params}
+
+    @property
+    def warmup(self) -> int:
+        """신호 계산에 필요한 최소 확정 캔들 수."""
+        return 1
+
+    @abstractmethod
+    def on_bar(self, ctx: BarContext) -> list[Signal]:
+        """캔들이 열릴 때 호출된다. 실행할 주문 의도를 순서대로 반환 (없으면 빈 리스트)."""
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.params})"
+
+
+_REGISTRY: dict[str, type[Strategy]] = {}
+
+
+def register(name: str):
+    def deco(cls: type[Strategy]) -> type[Strategy]:
+        if name in _REGISTRY:
+            raise ValueError(f"전략 이름 중복: {name}")
+        cls.name = name
+        _REGISTRY[name] = cls
+        return cls
+
+    return deco
+
+
+def create_strategy(name: str, params: dict[str, Any] | None = None) -> Strategy:
+    if name not in _REGISTRY:
+        raise ValueError(f"등록되지 않은 전략: {name} (가능: {', '.join(sorted(_REGISTRY))})")
+    return _REGISTRY[name](**(params or {}))
+
+
+def registered_strategies() -> list[str]:
+    return sorted(_REGISTRY)

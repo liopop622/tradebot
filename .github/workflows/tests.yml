@@ -1,0 +1,20 @@
+name: tests
+
+# PR을 올리거나 main에 병합될 때마다 단위 테스트를 돌린다.
+# 테스트가 실패한 PR은 병합하지 않는다 (저장소 설정에서 필수 검사로 지정 권장).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
