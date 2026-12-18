@@ -100,3 +100,17 @@ def test_max_warmup_covers_perturbations():
     from tradebot.backtest.validation import max_warmup
     assert max_warmup("rsi", {"period": 14}) == 17 * 20 + 1
     assert max_warmup("ma_cross", {}, grid={"long": [50, 150]}) == 150
+
+
+def test_walk_forward_anchored_to_start(random_candles):
+    from tradebot.backtest import walk_forward
+    start = random_candles.index[200]
+    wf = walk_forward(random_candles, "volatility_breakout", {"k": [0.5]}, 1_000_000, CostModel(), RiskRules(),
+                      train_bars=300, test_bars=100, start=start)
+    assert wf["folds"][0]["test_start"] == random_candles.index[500]
+
+
+def test_perturbation_rounding_to_same_value_is_skipped():
+    from tradebot.backtest.validation import perturbations
+    assert perturbations({"hold_bars": 5}, 1.0) == []
+    assert [k for k, _ in perturbations({"long": 60}, 20)] == ["long", "long"]

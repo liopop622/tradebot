@@ -26,13 +26,15 @@ def _perturbable(params: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def perturbations(params: dict[str, Any], pct: float) -> list[dict[str, Any]]:
-    """파라미터를 하나씩 -pct%, +pct% 바꾼 조합 목록."""
+def perturbations(params: dict[str, Any], pct: float) -> list[tuple[str, dict[str, Any]]]:
+    """파라미터를 하나씩 -pct%, +pct% 바꾼 (바꾼 키, 조합) 목록. 반올림해 값이 그대로면 뺀다."""
     out = []
     for key, value in _perturbable(params).items():
         for sign in (-1, 1):
             new = value * (1 + sign * pct / 100)
-            out.append({**params, key: round(new) if isinstance(value, int) else new})
+            new = round(new) if isinstance(value, int) else new
+            if new != value:
+                out.append((key, {**params, key: new}))
     return out
 
 
@@ -40,7 +42,7 @@ def max_warmup(strategy_name: str, params: dict[str, Any], *, pct: float = 20.0,
                grid: dict[str, list[Any]] | None = None) -> int:
     """기본·안정성 시험·워크포워드 조합 중 가장 긴 워밍업 (데이터를 미리 받을 양 계산용)."""
     base = create_strategy(strategy_name, params).params
-    cands = [base, *perturbations(base, pct)]
+    cands = [base, *(p for _, p in perturbations(base, pct))]
     if grid:
         keys = list(grid)
         cands += [{**base, **dict(zip(keys, v))} for v in itertools.product(*grid.values())]
@@ -62,8 +64,7 @@ def parameter_stability(
     """주요 파라미터를 하나씩 -pct%, +pct% 바꿔 돌린 결과. passed = 모든 경우 기대값 > 0."""
     base = {**create_strategy(strategy_name, params).params}
     rows = []
-    for p in perturbations(base, pct):
-        key = next(k for k in p if p[k] != base[k])
+    for key, p in perturbations(base, pct):
         res = run_backtest(candles, create_strategy(strategy_name, p), capital, cost, risk, interval=interval, start=start)
         m = compute_metrics(res)
         rows.append({"param": key, "value": p[key], "expectancy_pct": m["expectancy_pct"], "profit_factor": m["profit_factor"]})
@@ -83,6 +84,7 @@ def walk_forward(
     base_params: dict[str, Any] | None = None,
     interval: str = "day",
     min_train_trades: int = 10,
+    start: pd.Timestamp | None = None,
 ) -> dict[str, Any]:
     """학습 구간에서 grid 중 기대값이 가장 높은 파라미터를 고르고, 바로 다음 검증 구간에서 평가.
     구간을 test_bars 만큼 앞으로 밀며 반복한다. 검증 구간 거래만 모아 지표를 계산한다."""
@@ -93,7 +95,9 @@ def walk_forward(
     warm = max(create_strategy(strategy_name, {**base_params, **c}).warmup for c in combos)
     folds = []
     test_trades: list[Trade] = []
-    pos = warm + train_bars
+    # start 가 있으면 첫 학습 구간을 start 부터 시작 (그 이전 캔들은 워밍업으로만 사용)
+    first = warm if start is None else max(warm, int(candles.index.searchsorted(pd.Timestamp(start))))
+    pos = first + train_bars
     while pos + test_bars <= len(candles):
         train = candles.iloc[pos - train_bars - warm : pos]
         train_start = candles.index[pos - train_bars]
