@@ -50,6 +50,8 @@ class PaperState:
     last_equity_date: str | None = None
     bars_held: int = 0
     trades: int = 0
+    pending_buy: float | None = None  # 아직 닿지 않은 돌파 매수 목표가 (이번 전략 캔들 동안 유효)
+    pending_until: str | None = None  # 목표가가 유효한 마지막 시각 (전략 캔들 끝)
 
     @property
     def in_position(self) -> bool:
@@ -99,7 +101,9 @@ class PaperTrader:
         self.equity_path = self.state_dir / "equity.csv"
 
     # ------------------------------------------------------------ 체결
-    def _buy(self, s: PaperState, raw_price: float, when: datetime, report: RunReport) -> None:
+    def _buy(self, s: PaperState, raw_price: float, when: datetime, report: RunReport,
+             stops_from: datetime | None = None) -> None:
+        """stops_from: 손절 확인을 시작할 시각 (캔들 중간 체결이면 그 캔들 다음부터)."""
         amount = s.cash * self.bot.risk.position_pct / 100
         if amount < MIN_ORDER_KRW:
             report.events.append(f"매수 건너뜀: 주문 금액 {amount:,.0f}원 < 최소 {MIN_ORDER_KRW:,.0f}원")
@@ -108,7 +112,8 @@ class PaperTrader:
         fee = amount * self.cost.fee_rate
         qty = (amount - fee) / price
         s.cash -= amount
-        s.qty, s.entry_price, s.entry_time, s.cost = qty, price, _iso(when), amount
+        s.qty, s.entry_price, s.entry_time, s.cost = qty, price, _iso(stops_from or when), amount
+        s.pending_buy = s.pending_until = None
         s.fees, s.slippage_cost, s.peak, s.bars_held = fee, qty * (price - raw_price), price, 0
         report.events.append(f"매수 {amount:,.0f}원 @ {price:,.0f}")
 
@@ -148,6 +153,15 @@ class PaperTrader:
         hours = hours[hours.index > start] if s.last_hour else hours
         for t, row in hours.iterrows():
             s.last_hour = _iso(t)
+            if not s.in_position and s.pending_buy is not None:
+                if t >= pd.Timestamp(s.pending_until):
+                    s.pending_buy = s.pending_until = None
+                elif row["high"] >= s.pending_buy:
+                    # 거래소에 걸어 둔 돌파 매수 주문이 이 캔들에서 체결된 것으로 처리
+                    fill = max(s.pending_buy, row["open"])
+                    report.events.append(f"돌파 매수 체결 ({t:%m-%d %H시} 캔들)")
+                    self._buy(s, fill, t.to_pydatetime(), report, stops_from=(t + pd.Timedelta(hours=1)).to_pydatetime())
+                continue
             if not s.in_position or t < pd.Timestamp(s.entry_time):
                 continue  # 진입 전에 시작된 캔들은 진입 전 가격이 섞여 있으므로 쓰지 않음
             stop, reason = self._stop_level(s)
@@ -170,9 +184,16 @@ class PaperTrader:
         bar_start = candles.index[-1] + pd.Timedelta(seconds=step)  # 지금 진행 중인 전략 캔들
         if s.last_bar and pd.Timestamp(s.last_bar) >= bar_start:
             return  # 이번 캔들에서 이미 전략을 돌림
+        # 진행 중인 캔들의 실제 시가 (없으면 현재가)
+        latest = self.client.get_candles(self.bot.market, self.bot.interval, count=1,
+                                         to=(now + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        bar_open = price
+        if latest and pd.Timestamp(latest[0]["candle_date_time_utc"], tz="UTC") == bar_start:
+            bar_open = float(latest[0]["opening_price"])
         if s.in_position:
             s.bars_held += 1
-        ctx = BarContext(time=bar_start, open=price, history=candles, in_position=s.in_position,
+        s.pending_buy = s.pending_until = None
+        ctx = BarContext(time=bar_start, open=bar_open, history=candles, in_position=s.in_position,
                          entry_price=s.entry_price or None, bars_held=s.bars_held)
         for sig in strategy.on_bar(ctx):
             if sig.action is Action.SELL and s.in_position:
@@ -181,6 +202,8 @@ class PaperTrader:
                 if sig.price is None or price >= sig.price:
                     self._buy(s, price, now, report)
                 else:
+                    s.pending_buy = float(sig.price)
+                    s.pending_until = _iso(bar_start + pd.Timedelta(seconds=step))
                     report.events.append(f"돌파 매수 대기 (목표 {sig.price:,.0f}, 현재 {price:,.0f})")
         s.last_bar = _iso(bar_start)
 

@@ -89,3 +89,23 @@ def test_sell_on_dead_cross_with_costs(tmp_path):
     md = summarize(tmp_path)
     assert "| T |" in md and "1회" in md
     assert len(pd.read_csv(tmp_path / "equity.csv")) == 2  # 하루 한 줄
+
+
+def vb_bot():
+    return BotConfig("V", "KRW-ETH", "day", 100_000, "volatility_breakout", {"k": 0.5}, RiskRules(position_pct=30))
+
+
+def test_breakout_uses_candle_open_and_fills_later(tmp_path):
+    d = days([100, 100, 100, 100, 100])  # 1/5 범위 0 → 아래에서 직접 지정
+    d[datetime(2026, 1, 5, tzinfo=UTC)] = (100, 120, 100, 110)  # 범위 20 → 목표 = 시가 + 10
+    d[datetime(2026, 1, 6, tzinfo=UTC)] = (108, 108, 108, 108)  # 진행 중 캔들 (시가 108)
+    c = FakeClient(d, {}, price=111)  # 현재가 111 < 목표 118
+    pt = PaperTrader(vb_bot(), NO_COST, c, tmp_path)
+    r = pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))
+    assert any("목표 118" in e for e in r.events)  # 현재가가 아니라 캔들 시가 108 기준
+    # 같은 날 02시 캔들에서 120 까지 올라 체결
+    c.hourly = {datetime(2026, 1, 6, 1, tzinfo=UTC): (111, 115, 110, 114),
+                datetime(2026, 1, 6, 2, tzinfo=UTC): (114, 120, 113, 119)}
+    c.price = 119
+    r = pt.run_once(datetime(2026, 1, 6, 3, 5, tzinfo=UTC))
+    assert any("돌파 매수 체결" in e for e in r.events) and any("@ 118" in e for e in r.events)
