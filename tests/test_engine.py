@@ -70,6 +70,13 @@ def test_entry_bar_uses_close_for_stop():
     assert res.trades[0].exit_reason == "stop_loss" and res.trades[0].exit_price == pytest.approx(110 * 0.97)
 
 
+def test_open_fill_uses_full_bar_for_stop():
+    # 시가 130에 체결(갭 상승) → 같은 캔들 저가 120은 진입 뒤이므로 손절 (130*0.97=126.1)
+    candles = make_candles([(100, 105, 95, 100), (130, 135, 120, 133), (133, 134, 132, 133)])
+    res = run_backtest(candles, FixedStopBuy(), 1_000_000, NO_COST, RiskRules(stop_loss_pct=3))
+    assert res.trades[0].exit_reason == "stop_loss" and res.trades[0].exit_price == pytest.approx(126.1)
+
+
 def test_take_profit():
     candles = make_candles([(100, 110, 90, 100), (100, 112, 108, 111), (111, 120, 110, 119), (119, 119, 119, 119)])
     res = run_backtest(candles, vb(hold_bars=5), 1_000_000, NO_COST, RiskRules(take_profit_pct=5))

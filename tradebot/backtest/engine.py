@@ -5,8 +5,9 @@
 - 돌파 매수(BUY + price): 캔들 고가 >= price 이면 max(price, 시가)에 체결 (갭 상승이면 시가)
 - 손절/익절(RiskRules): 손절가·익절가에 체결, 갭으로 넘어가면 시가. 같은 캔들에서 둘 다
   닿으면 손절을 먼저 본다 (보수적 가정). 
-  진입한 캔들은 고가·저가가 진입 전에 나왔는지 알 수 없으므로 종가로만 판단한다
+  캔들 중간에 진입했으면 고가·저가가 진입 전에 나왔는지 알 수 없으므로 종가로만 판단한다
   (종가가 손절가 이하면 진입 뒤 손절가를 지났다는 것이 확실하므로 손절가에 청산).
+  시가에 진입했으면 그 캔들의 고가·저가는 모두 진입 뒤이므로 보통 캔들처럼 판단한다.
 - 모든 체결에 슬리피지(불리한 방향)와 수수료(매수·매도 양쪽)를 적용한다.
 - 업비트 최소 주문 금액(5,000원) 미만 매수는 하지 않는다.
 - 데이터 끝에 남은 포지션은 마지막 종가에 청산한다.
@@ -92,10 +93,11 @@ def run_backtest(
     trades: list[Trade] = []
     open_trade: Trade | None = None
     entry_bar = -1
+    entry_at_open = False  # 시가에 체결됐으면 그 캔들의 고가·저가는 모두 진입 뒤에 나온 것
     equity = []
 
     def buy(i: int, raw_price: float) -> None:
-        nonlocal cash, open_trade, entry_bar
+        nonlocal cash, open_trade, entry_bar, entry_at_open
         amount = cash * risk.position_pct / 100
         if amount < MIN_ORDER_KRW:
             return
@@ -105,6 +107,7 @@ def run_backtest(
         cash -= amount
         open_trade = Trade(times[i], price, qty, amount)
         entry_bar = i
+        entry_at_open = raw_price == o[i]
 
     def sell(i: int, raw_price: float, reason: str) -> None:
         nonlocal cash, open_trade
@@ -143,7 +146,8 @@ def run_backtest(
 
         # 3) 이번 캔들 안에서 손절/익절 (진입 캔들 포함)
         if open_trade is not None:
-            _check_risk(i, o, h, l, c, open_trade, risk, sell, mode="entry_bar" if entry_bar == i else "intrabar")
+            _check_risk(i, o, h, l, c, open_trade, risk, sell, 
+                        mode="entry_bar" if entry_bar == i and not entry_at_open else "intrabar")
 
         equity.append(cash + (open_trade.qty * c[i] if open_trade else 0.0))
 
