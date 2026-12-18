@@ -26,6 +26,10 @@ from tradebot.strategies import registered_strategies
 from tradebot.upbit import UpbitClient
 
 
+# 백테스트가 정상 실행됐지만 합격 조건에 미달 (실행 오류인 1과 구분)
+EXIT_FAILED_CRITERIA = 3
+
+
 def _date(s: str) -> datetime:
     return datetime.fromisoformat(s)
 
@@ -96,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
             candles = candles[candles.index < pd.Timestamp(args.end, tz="UTC")]
         bot = _override_risk(bot, args)
         ok = _run_bot(bot, candles, _override_cost(CostModel(), args), Criteria(), args.validate, args.trades)
-        return 0 if ok else 1
+        return 0 if ok else EXIT_FAILED_CRITERIA
 
     if not args.config:
         ap.error("--config 또는 --csv 가 필요합니다.")
@@ -110,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         candles = get_candles_cached(client, bot.market, bot.interval, args.start, args.end, args.data_dir)
         all_ok &= _run_bot(_override_risk(bot, args), candles, _override_cost(cfg.cost, args), cfg.criteria,
                            args.validate, args.trades)
-    return 0 if all_ok else 1
+    return 0 if all_ok else EXIT_FAILED_CRITERIA
 
 
 def _override_cost(cost: CostModel, args) -> CostModel:

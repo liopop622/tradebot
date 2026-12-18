@@ -46,7 +46,7 @@ def test_cli_backtest_csv(random_candles, tmp_path, capsys):
     random_candles.to_csv(path)
     code = main(["backtest", "--csv", str(path), "--param", "k=0.5", "--validate"])
     out = capsys.readouterr().out
-    assert code in (0, 1)
+    assert code in (0, 3)
     assert "기대값(거래당)" in out and "Profit Factor" in out and "판정:" in out and "워크포워드" in out
 
 

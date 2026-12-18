@@ -52,20 +52,30 @@ jobs:
           for b in $BOTS; do bot_args="$bot_args --bot $b"; done
           end_args=""
           if [ -n "$END" ]; then end_args="--end $END"; fi
+          # 종료 코드 3 = 합격 조건 미달(정상). 그 밖의 실패는 실행 오류로 워크플로를 실패시킨다.
+          bt() {
+            rc=0
+            python -m tradebot backtest --config config/bots.yaml "$@" || rc=$?
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then echo "실행 오류 (종료 코드 $rc)"; exit "$rc"; fi
+          }
           val_args=""
           if [ "$VALIDATE" = "true" ]; then val_args="--validate"; fi
           {
             echo "옵션: ${EXTRA:-없음}"
             echo "## 전체 기간 ($START ~ ${END:-오늘})"
             echo '```'
-            python -m tradebot backtest --config config/bots.yaml --start "$START" $end_args $bot_args $val_args $EXTRA || true
+            bt --start "$START" $end_args $bot_args $val_args $EXTRA
             echo '```'
             if [ "$REGIMES" = "true" ]; then
               y0=${START:0:4}; y1=$(date -u +%Y)
+              if [ -n "$END" ]; then y1=${END:0:4}; fi
               for y in $(seq "$y0" "$y1"); do
+                if [ -n "$END" ] && ! [[ "$y-01-01" < "$END" ]]; then break; fi
                 echo "## $y 년"
                 echo '```'
-                python -m tradebot backtest --config config/bots.yaml --start "$y-01-01" --end "$((y+1))-01-01" $bot_args $EXTRA || true
+                y_end="$((y+1))-01-01"
+                if [ -n "$END" ] && [[ "$END" < "$y_end" ]]; then y_end="$END"; fi
+                bt --start "$y-01-01" --end "$y_end" $bot_args $EXTRA
                 echo '```'
               done
             fi
