@@ -42,6 +42,7 @@ jobs:
       - name: 업비트 접속 확인
         run: python -m tradebot ticker KRW-BTC KRW-ETH
       - name: 백테스트
+        shell: bash  # pipefail 포함: tee 앞의 실행 오류가 단계 실패로 이어지게
         env:
           START: ${{ inputs.start }}
           END: ${{ inputs.end }}
