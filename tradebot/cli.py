@@ -244,7 +244,7 @@ def _run_bot(bot: BotConfig, candles: pd.DataFrame, cost: CostModel, criteria: C
             wf = walk_forward(candles, bot.strategy, wf_cfg.get("grid", {}), bot.budget, cost, bot.risk,
                               train_bars=int(wf_cfg["train_bars"]), test_bars=int(wf_cfg["test_bars"]),
                               base_params=bot.params, interval=bot.interval,
-                              min_train_trades=int(wf_cfg.get("min_train_trades", 10)))
+                              min_train_trades=int(wf_cfg.get("min_train_trades", 10)), start=start)
             print(f"  워크포워드: {len(wf['folds'])}개 구간, 검증 거래 {wf['trades']}회, "
                   f"기대값 {wf['expectancy_pct']:.3f}%, PF {_fmt(wf['profit_factor'])}")
             checks["워크포워드"] = wf["trades"] > 0 and wf["expectancy_pct"] > 0 and wf["profit_factor"] >= criteria.min_profit_factor
