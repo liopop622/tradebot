@@ -10,8 +10,9 @@
 - `tradebot/backtest/` 엔진, 지표·합격 판정, 파라미터 안정성·워크포워드 검증
 - `tradebot/bots/config.py` 봇 설정(YAML), `tradebot/paper.py` 모의 거래, `tradebot/cli.py` 명령
 - `tradebot/telegram.py` 텔레그램 알림, `tradebot/control.py` 비상 정지(`paper/control.json`)와 /stop 등 명령 처리 (docs/TELEGRAM.md)
+- `tradebot/dashboard.py` + `dashboard/index.html` 읽기 전용 현황 페이지 (GitHub Pages, `pages` 워크플로가 모의 거래 뒤 갱신, 공개)
 - `config/bots.example.yaml` 백테스트 비교용 봇, `config/paper.yaml` 모의 거래 설정
-- `.github/workflows/` tests(PR 자동 테스트), backtest, paper(매시간 모의 거래), telegram(5분마다 명령 확인), slippage
+- `.github/workflows/` tests(PR 자동 테스트), backtest, paper(매시간 모의 거래), telegram(5분마다 명령 확인), pages(현황 페이지), slippage
 - `.claude/skills/` 참고용 외부 스킬 (코드가 import하지 않음)
 
 ## 테스트 실행
