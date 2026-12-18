@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 
@@ -26,3 +27,13 @@ def rsi(closes: pd.Series, period: int = 14) -> float:
     if avg_loss == 0:
         return 100.0 if avg_gain > 0 else 50.0
     return float(100 - 100 / (1 + avg_gain / avg_loss))
+
+
+def rsi_series(closes: pd.Series, period: int = 14) -> pd.Series:
+    """Wilder 방식 RSI 전체 시계열 (i번째 값은 i번째 종가까지 사용)."""
+    delta = closes.diff()
+    avg_gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+    avg_loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+    out = 100 - 100 / (1 + avg_gain / avg_loss)
+    out = out.where(avg_loss != 0, np.where(avg_gain > 0, 100.0, 50.0))
+    return out.where(avg_gain.notna())

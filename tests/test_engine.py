@@ -108,3 +108,19 @@ def test_bots_are_independent(random_candles):
     a2 = run_backtest(random_candles, vb(k=0.5), 1_000_000)
     assert a.equity.equals(a2.equity)
     assert a.initial_capital != b.initial_capital and len(a.trades) != len(b.trades)
+
+
+def test_trailing_stop():
+    # 진입 110(돌파) → 최고가 130 → 최고가 대비 -10% = 117 에서 청산
+    candles = make_candles([(100, 110, 90, 100), (100, 112, 108, 111), (111, 130, 110, 128),
+                            (128, 129, 115, 116), (116, 116, 116, 116)])
+    res = run_backtest(candles, vb(hold_bars=10), 1_000_000, NO_COST, RiskRules(trailing_stop_pct=10))
+    t = res.trades[0]
+    assert t.exit_reason == "trailing_stop" and t.exit_price == pytest.approx(117)
+
+
+def test_trailing_stop_ignores_entry_bar_high():
+    # 진입 캔들 고가 130은 진입 전일 수 있으므로 최고가로 쓰지 않는다 (종가 111까지만)
+    candles = make_candles([(100, 110, 90, 100), (100, 130, 108, 111), (111, 112, 105, 106), (106, 106, 106, 106)])
+    res = run_backtest(candles, vb(hold_bars=10), 1_000_000, NO_COST, RiskRules(trailing_stop_pct=10))
+    assert res.trades[0].exit_reason == "end_of_data"

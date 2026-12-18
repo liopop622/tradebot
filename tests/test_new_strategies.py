@@ -69,3 +69,43 @@ def test_new_strategies_backtest(random_candles, name):
     res = run_backtest(random_candles, create_strategy(name), 1_000_000, CostModel(), RiskRules(stop_loss_pct=10))
     assert len(res.trades) > 0
     assert all(t.exit_time >= t.entry_time for t in res.trades)
+
+
+from dataclasses import replace as _replace
+
+from tradebot.strategies.indicators import rsi_series
+
+ALL = [("volatility_breakout", {"ma_period": 5}), ("ma_cross", {}), ("rsi", {}),
+       ("ma_cross", {"trend_ma": 30}), ("rsi", {"trend_ma": 30, "buy_below": 45.0, "sell_above": 55.0})]
+
+
+@pytest.mark.parametrize("name,params", ALL)
+def test_no_lookahead_all_strategies(random_candles, name, params):
+    """미래 캔들을 바꿔도 그 이전 거래는 똑같아야 한다 (미리 계산한 지표 포함)."""
+    cut = 500
+    base = run_backtest(random_candles, create_strategy(name, params), 1_000_000)
+    altered = random_candles.copy()
+    altered.iloc[cut:, :4] *= 1.7
+    other = run_backtest(altered, create_strategy(name, params), 1_000_000)
+    before = lambda r: [(t.entry_time, t.entry_price, t.exit_price) for t in r.trades
+                        if t.exit_time < random_candles.index[cut]]
+    assert before(base) == before(other)
+    upto = lambda r: r.equity[r.equity.index < random_candles.index[cut]]
+    assert upto(base).equals(upto(other))
+
+
+@pytest.mark.parametrize("name,params", ALL)
+def test_prepared_matches_live_path(random_candles, name, params):
+    """백테스트(미리 계산)와 실시간 경로(매번 계산)가 같은 신호를 낸다."""
+    fast = create_strategy(name, params)
+    fast.prepare(random_candles)
+    slow = create_strategy(name, params)
+    for i in range(400, 460):
+        ctx = BarContext(random_candles.index[i], float(random_candles["open"].iloc[i]),
+                         random_candles.iloc[:i], in_position=bool(i % 2), bars_held=1)
+        assert fast.on_bar(_replace(ctx, i=i)) == slow.on_bar(ctx)
+
+
+def test_rsi_series_matches_scalar(random_candles):
+    closes = random_candles["close"].iloc[:400]
+    assert rsi_series(closes).iloc[-1] == pytest.approx(rsi(closes), abs=1e-6)

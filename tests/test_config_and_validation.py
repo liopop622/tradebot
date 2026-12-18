@@ -75,3 +75,13 @@ def test_trade_costs_recorded(random_candles):
     assert m["total_fees"] > 0 and m["total_slippage"] > 0
     t = res.trades[0]
     assert t.fees == pytest.approx(t.cost * 0.0005 + t.qty * t.exit_price * 0.0005)
+
+
+def test_cli_risk_overrides_and_list(random_candles, tmp_path, capsys):
+    path = tmp_path / "KRW-TEST_day.csv"
+    random_candles.to_csv(path)
+    main(["backtest", "--csv", str(path), "--trailing-stop", "10", "--position-pct", "50", "--stop-loss", "5"])
+    out = capsys.readouterr().out
+    assert "손절 5.0% · 추적손절 10.0%" in out and "투자비중 50%" in out
+    main(["backtest", "--config", "config/bots.example.yaml", "--list-bots"])
+    assert '"BTC_MA"' in capsys.readouterr().out

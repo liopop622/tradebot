@@ -19,6 +19,13 @@ class VolatilityBreakout(Strategy):
     def min_history(self) -> int:
         return max(1, int(self.params["ma_period"]))
 
+    def features(self, candles):
+        f = {"prev_range": (candles["high"] - candles["low"]).shift(1).to_numpy(float)}
+        n = int(self.params["ma_period"])
+        if n > 0:
+            f["ma"] = candles["close"].rolling(n).mean().shift(1).to_numpy(float)
+        return f
+
     def generate(self, ctx: BarContext) -> list[Signal]:
         signals: list[Signal] = []
         in_position = ctx.in_position
@@ -27,12 +34,8 @@ class VolatilityBreakout(Strategy):
             in_position = False
 
         if not in_position:
-            prev = ctx.history.iloc[-1]
-            target = ctx.open + (prev["high"] - prev["low"]) * float(self.params["k"])
-            ma_period = int(self.params["ma_period"])
-            if ma_period > 0:
-                ma = ctx.history["close"].iloc[-ma_period:].mean()
-                if ctx.open <= ma:
-                    return signals
+            target = ctx.open + self.value(ctx, "prev_range") * float(self.params["k"])
+            if int(self.params["ma_period"]) > 0 and ctx.open <= self.value(ctx, "ma"):
+                return signals
             signals.append(Signal(Action.BUY, price=target, reason="breakout"))
         return signals
