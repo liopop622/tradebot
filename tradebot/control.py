@@ -71,7 +71,7 @@ def handle_command(text: str, control: ControlState, status_fn: Callable[[Contro
             "전부 팔려면 /sellall, 다시 시작하려면 /resume")
     if cmd == "/sellall":
         control.halted, control.sell_all, control.changed_at = True, True, stamp
-        return ("🛑 모든 봇을 정지하고, 다음 실행(매시 5분) 때 보유 코인을 현재가로 모두 팝니다.\n"
+        return ("🛑 모든 봇을 정지하고, 다음 실행(매시 17분쯤) 때 보유 코인을 현재가로 모두 팝니다.\n"
                 "다시 시작하려면 /resume")
     if cmd == "/resume":
         if not control.halted:

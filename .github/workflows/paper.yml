@@ -6,7 +6,7 @@ name: paper
 # 비상 정지 상태(paper/control.json)는 telegram 워크플로가 쓰고, 여기서는 읽기만 한다.
 on:
   schedule:
-    - cron: "5 * * * *"   # 매시 5분 (한국시간 매일 09:05 실행에서 일봉 전략 판단)
+    - cron: "17 * * * *"   # 매시 17분 (정각 근처는 GitHub 예약 실행이 밀려 자주 빠짐. 한국시간 매일 09:17 실행에서 일봉 전략 판단)
   workflow_dispatch:
 
 permissions:
