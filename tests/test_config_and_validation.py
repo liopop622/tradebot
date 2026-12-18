@@ -1,0 +1,50 @@
+import pytest
+
+from tradebot.backtest import CostModel, RiskRules, parameter_stability, walk_forward
+from tradebot.bots import load_config
+from tradebot.bots.config import parse_config
+from tradebot.cli import main
+
+
+def test_example_config_loads():
+    cfg = load_config("config/bots.example.yaml")
+    assert cfg.mode == "paper"
+    assert [b.name for b in cfg.bots] == ["A", "B", "C"]
+    b = cfg.bot("B")
+    assert b.market == "KRW-ETH" and b.params == {"k": 0.4, "ma_period": 5} and b.risk.stop_loss_pct == 4
+    assert not cfg.bot("C").enabled
+    assert cfg.cost.fee_rate == 0.0005 and cfg.criteria.min_profit_factor == 1.3
+
+
+@pytest.mark.parametrize("bad", [
+    {"bots": [{"name": "A", "market": "KRW-BTC", "budget": 10000, "strategy": {"name": "x"}}]},
+    {"bots": [{"name": "A", "market": "KRW-BTC", "budget": 1000, "strategy": {"name": "volatility_breakout"}}]},
+    {"bots": [{"name": "A", "market": "KRW-BTC", "budget": 10000, "strategy": {"name": "volatility_breakout"}}] * 2},
+    {"mode": "real", "bots": []},
+])
+def test_invalid_config(bad):
+    with pytest.raises(ValueError):
+        parse_config(bad)
+
+
+def test_parameter_stability(random_candles):
+    out = parameter_stability(random_candles, "volatility_breakout", {"k": 0.5}, 1_000_000, CostModel(), RiskRules())
+    assert [(r["param"], round(r["value"], 2)) for r in out["rows"]] == [("k", 0.4), ("k", 0.6)]
+    assert isinstance(out["passed"], bool)
+
+
+def test_walk_forward(random_candles):
+    wf = walk_forward(random_candles, "volatility_breakout", {"k": [0.3, 0.5, 0.7]}, 1_000_000, CostModel(), RiskRules(),
+                      train_bars=300, test_bars=100)
+    assert len(wf["folds"]) == 5
+    assert all(f["test_trades"] > 0 for f in wf["folds"])
+    assert wf["trades"] == sum(f["test_trades"] for f in wf["folds"])
+
+
+def test_cli_backtest_csv(random_candles, tmp_path, capsys):
+    path = tmp_path / "KRW-TEST_day.csv"
+    random_candles.to_csv(path)
+    code = main(["backtest", "--csv", str(path), "--param", "k=0.5", "--validate"])
+    out = capsys.readouterr().out
+    assert code in (0, 1)
+    assert "기대값(거래당)" in out and "Profit Factor" in out and "판정:" in out and "워크포워드" in out

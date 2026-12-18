@@ -1,0 +1,171 @@
+"""단순 백테스트 엔진 (롱 전용, 한 번에 포지션 하나).
+
+체결 규칙
+- 시장가 신호(price 없음): 캔들 시가에 체결
+- 돌파 매수(BUY + price): 캔들 고가 >= price 이면 max(price, 시가)에 체결 (갭 상승이면 시가)
+- 손절/익절(RiskRules): 손절가·익절가에 체결, 갭으로 넘어가면 시가. 같은 캔들에서 둘 다
+  닿으면 손절을 먼저 본다 (보수적 가정). 진입한 캔들에서 저가가 손절가 아래면 손절로 본다.
+- 모든 체결에 슬리피지(불리한 방향)와 수수료(매수·매도 양쪽)를 적용한다.
+- 업비트 최소 주문 금액(5,000원) 미만 매수는 하지 않는다.
+- 데이터 끝에 남은 포지션은 마지막 종가에 청산한다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import pandas as pd
+
+from tradebot.strategies import Action, BarContext, Strategy
+
+MIN_ORDER_KRW = 5000.0
+
+
+@dataclass(frozen=True)
+class CostModel:
+    fee_rate: float = 0.0005  # 업비트 KRW 마켓 기본 0.05%
+    slippage: float = 0.001  # 0.1%
+
+
+@dataclass(frozen=True)
+class RiskRules:
+    stop_loss_pct: float | None = None  # 예: 3 -> 진입가 대비 -3%
+    take_profit_pct: float | None = None  # 예: 5 -> 진입가 대비 +5%
+    position_pct: float = 100.0  # 매수 시 현재 현금의 몇 %를 쓸지
+
+
+@dataclass
+class Trade:
+    entry_time: pd.Timestamp
+    entry_price: float  # 슬리피지 반영 체결가
+    qty: float
+    cost: float  # 수수료 포함 투입 금액
+    exit_time: pd.Timestamp | None = None
+    exit_price: float | None = None
+    proceeds: float | None = None  # 수수료 차감 후 회수 금액
+    exit_reason: str = ""
+
+    @property
+    def pnl(self) -> float:
+        return (self.proceeds or 0.0) - self.cost
+
+    @property
+    def return_pct(self) -> float:
+        return self.pnl / self.cost * 100
+
+
+@dataclass
+class BacktestResult:
+    trades: list[Trade]
+    equity: pd.Series  # 캔들 종가 기준 평가 금액
+    initial_capital: float
+    prices: pd.Series  # 같은 구간 종가 (단순 보유 비교용)
+    interval: str = "day"
+    params: dict = field(default_factory=dict)
+
+
+def run_backtest(
+    candles: pd.DataFrame,
+    strategy: Strategy,
+    initial_capital: float,
+    cost: CostModel = CostModel(),
+    risk: RiskRules = RiskRules(),
+    *,
+    start: pd.Timestamp | None = None,
+    interval: str = "day",
+) -> BacktestResult:
+    """candles: open/high/low/close 컬럼, 시간순. start 이전 캔들은 지표 계산(워밍업)에만 쓴다."""
+    if candles.empty:
+        raise ValueError("캔들 데이터가 비어 있습니다.")
+    times = candles.index
+    o, h, l, c = (candles[col].to_numpy(float) for col in ("open", "high", "low", "close"))
+
+    first = strategy.warmup
+    if start is not None:
+        first = max(first, int(times.searchsorted(pd.Timestamp(start))))
+    if first >= len(candles):
+        raise ValueError("워밍업 이후 남은 캔들이 없습니다.")
+
+    cash = float(initial_capital)
+    trades: list[Trade] = []
+    open_trade: Trade | None = None
+    entry_bar = -1
+    equity = []
+
+    def buy(i: int, raw_price: float) -> None:
+        nonlocal cash, open_trade, entry_bar
+        amount = cash * risk.position_pct / 100
+        if amount < MIN_ORDER_KRW:
+            return
+        price = raw_price * (1 + cost.slippage)
+        fee = amount * cost.fee_rate
+        qty = (amount - fee) / price
+        cash -= amount
+        open_trade = Trade(times[i], price, qty, amount)
+        entry_bar = i
+
+    def sell(i: int, raw_price: float, reason: str) -> None:
+        nonlocal cash, open_trade
+        assert open_trade is not None
+        price = raw_price * (1 - cost.slippage)
+        gross = open_trade.qty * price
+        proceeds = gross - gross * cost.fee_rate
+        cash += proceeds
+        open_trade.exit_time, open_trade.exit_price = times[i], price
+        open_trade.proceeds, open_trade.exit_reason = proceeds, reason
+        trades.append(open_trade)
+        open_trade = None
+
+    for i in range(first, len(candles)):
+        # 1) 손절/익절: 이전 캔들부터 들고 있던 포지션은 시가 갭부터 확인
+        if open_trade is not None:
+            _check_risk(i, o, h, l, open_trade, risk, sell, gap_check=True)
+
+        # 2) 전략 신호 (확정된 캔들 + 현재 시가만 전달)
+        ctx = BarContext(
+            time=times[i],
+            open=o[i],
+            history=candles.iloc[:i],
+            in_position=open_trade is not None,
+            entry_price=open_trade.entry_price if open_trade else None,
+            bars_held=(i - entry_bar) if open_trade else 0,
+        )
+        for sig in strategy.on_bar(ctx):
+            if sig.action is Action.SELL and open_trade is not None:
+                sell(i, o[i], sig.reason or "signal")
+            elif sig.action is Action.BUY and open_trade is None:
+                if sig.price is None:
+                    buy(i, o[i])
+                elif h[i] >= sig.price:
+                    buy(i, max(sig.price, o[i]))
+
+        # 3) 이번 캔들 안에서 손절/익절 (진입 캔들 포함)
+        if open_trade is not None:
+            _check_risk(i, o, h, l, open_trade, risk, sell, gap_check=False)
+
+        equity.append(cash + (open_trade.qty * c[i] if open_trade else 0.0))
+
+    if open_trade is not None:
+        last = len(candles) - 1
+        sell(last, c[last], "end_of_data")
+        equity[-1] = cash
+
+    eq = pd.Series(equity, index=times[first:], name="equity")
+    return BacktestResult(trades, eq, float(initial_capital), candles["close"].iloc[first:], interval, dict(strategy.params))
+
+
+def _check_risk(i, o, h, l, trade: Trade, risk: RiskRules, sell, *, gap_check: bool) -> None:
+    # 손절·익절 기준가는 슬리피지 반영 체결가
+    ref = trade.entry_price
+    stop = ref * (1 - risk.stop_loss_pct / 100) if risk.stop_loss_pct else None
+    take = ref * (1 + risk.take_profit_pct / 100) if risk.take_profit_pct else None
+    if gap_check:
+        if stop is not None and o[i] <= stop:
+            sell(i, o[i], "stop_loss")
+        elif take is not None and o[i] >= take:
+            sell(i, o[i], "take_profit")
+        return
+    if stop is not None and l[i] <= stop:
+        sell(i, stop, "stop_loss")
+    elif take is not None and h[i] >= take:
+        sell(i, take, "take_profit")

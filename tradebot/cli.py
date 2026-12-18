@@ -1,0 +1,161 @@
+"""명령줄 실행.
+
+    python -m tradebot ticker KRW-BTC KRW-ETH
+    python -m tradebot fetch --market KRW-BTC --interval day --start 2021-01-01
+    python -m tradebot backtest --config config/bots.yaml --start 2021-01-01 [--bot A] [--validate]
+    python -m tradebot backtest --csv data/candles/KRW-BTC_day.csv --strategy volatility_breakout --param k=0.5
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+from tradebot.backtest import (
+    CostModel, Criteria, RiskRules, compute_metrics, evaluate, parameter_stability, run_backtest, walk_forward,
+)
+from tradebot.bots import BotConfig, load_config
+from tradebot.data.candles import DEFAULT_DATA_DIR, csv_path, fetch_candles, get_candles_cached, load_candles, save_candles
+from tradebot.strategies import registered_strategies
+from tradebot.upbit import UpbitClient
+
+
+def _date(s: str) -> datetime:
+    return datetime.fromisoformat(s)
+
+
+def _parse_value(v: str):
+    for cast in (int, float):
+        try:
+            return cast(v)
+        except ValueError:
+            pass
+    return v
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="tradebot")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    t = sub.add_parser("ticker", help="현재가 조회")
+    t.add_argument("markets", nargs="+")
+
+    f = sub.add_parser("fetch", help="캔들을 받아 CSV로 저장")
+    f.add_argument("--market", required=True)
+    f.add_argument("--interval", default="day")
+    f.add_argument("--start", type=_date, required=True)
+    f.add_argument("--end", type=_date)
+    f.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+
+    b = sub.add_parser("backtest", help="백테스트 실행과 합격 판정")
+    b.add_argument("--config", type=Path, help="봇 설정 YAML")
+    b.add_argument("--bot", action="append", help="특정 봇만 (여러 번 지정 가능)")
+    b.add_argument("--start", type=_date)
+    b.add_argument("--end", type=_date)
+    b.add_argument("--validate", action="store_true", help="파라미터 안정성·워크포워드 검증도 실행")
+    b.add_argument("--csv", type=Path, help="설정 없이 CSV 하나로 실행")
+    b.add_argument("--strategy", default="volatility_breakout", choices=registered_strategies())
+    b.add_argument("--param", action="append", default=[], help="key=value")
+    b.add_argument("--interval", default="day")
+    b.add_argument("--budget", type=float, default=1_000_000)
+    b.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    b.add_argument("--trades", action="store_true", help="거래 내역 출력")
+
+    args = ap.parse_args(argv)
+
+    if args.cmd == "ticker":
+        for row in UpbitClient().get_ticker(args.markets):
+            print(f"{row['market']}: {row['trade_price']:,.0f}원 ({row['signed_change_rate'] * 100:+.2f}%)")
+        return 0
+
+    if args.cmd == "fetch":
+        df = fetch_candles(UpbitClient(), args.market, args.interval, args.start, args.end)
+        path = csv_path(args.market, args.interval, args.data_dir)
+        save_candles(df, path)
+        print(f"{len(df)}개 캔들 저장: {path}")
+        return 0
+
+    # backtest
+    if args.csv:
+        params = dict(p.split("=", 1) for p in args.param)
+        bot = BotConfig("csv", args.csv.stem, args.interval, args.budget, args.strategy,
+                        {k: _parse_value(v) for k, v in params.items()})
+        candles = load_candles(args.csv)
+        if args.start:
+            candles = candles[candles.index >= pd.Timestamp(args.start, tz="UTC")]
+        if args.end:
+            candles = candles[candles.index < pd.Timestamp(args.end, tz="UTC")]
+        ok = _run_bot(bot, candles, CostModel(), Criteria(), args.validate, args.trades)
+        return 0 if ok else 1
+
+    if not args.config:
+        ap.error("--config 또는 --csv 가 필요합니다.")
+    if not args.start:
+        ap.error("--start 가 필요합니다.")
+    cfg = load_config(args.config)
+    bots = [cfg.bot(n) for n in args.bot] if args.bot else [b for b in cfg.bots if b.enabled]
+    client = UpbitClient()
+    all_ok = True
+    for bot in bots:
+        candles = get_candles_cached(client, bot.market, bot.interval, args.start, args.end, args.data_dir)
+        all_ok &= _run_bot(bot, candles, cfg.cost, cfg.criteria, args.validate, args.trades)
+    return 0 if all_ok else 1
+
+
+def _fmt(v: float) -> str:
+    if isinstance(v, int):
+        return f"{v:,}"
+    return "∞" if math.isinf(v) else f"{v:,.2f}"
+
+
+def _run_bot(bot: BotConfig, candles: pd.DataFrame, cost: CostModel, criteria: Criteria,
+             validate: bool, show_trades: bool) -> bool:
+    res = run_backtest(candles, bot.build_strategy(), bot.budget, cost, bot.risk, interval=bot.interval)
+    m = compute_metrics(res)
+    checks = evaluate(m, criteria)
+
+    print(f"\n=== 봇 {bot.name} | {bot.market} {bot.interval} | {bot.strategy} {json.dumps(res.params)} ===")
+    print(f"기간: {res.equity.index[0]:%Y-%m-%d} ~ {res.equity.index[-1]:%Y-%m-%d} ({len(res.equity)}개 캔들)")
+    print(f"예산 {bot.budget:,.0f}원 → {m['final_equity']:,.0f}원")
+    labels = [
+        ("총 수익률", "total_return_pct", "%"), ("연환산 수익률", "cagr_pct", "%"), ("최대 낙폭(MDD)", "mdd_pct", "%"),
+        ("거래 횟수", "trades", "회"), ("승률", "win_rate_pct", "%"), ("평균 이익", "avg_win_pct", "%"),
+        ("평균 손실", "avg_loss_pct", "%"), ("기대값(거래당)", "expectancy_pct", "%"), ("Profit Factor", "profit_factor", ""),
+        ("샤프 비율", "sharpe", ""), ("단순 보유 수익률", "buy_hold_return_pct", "%"),
+    ]
+    for label, key, unit in labels:
+        print(f"  {label:<14} {_fmt(m[key])}{unit}")
+
+    if validate:
+        stab = parameter_stability(candles, bot.strategy, bot.params, bot.budget, cost, bot.risk,
+                                   pct=criteria.stability_pct, interval=bot.interval)
+        for r in stab["rows"]:
+            print(f"  안정성 {r['param']}={r['value']:.4g}: 기대값 {r['expectancy_pct']:.3f}%, PF {_fmt(r['profit_factor'])}")
+        checks[f"파라미터 ±{criteria.stability_pct:g}% 안정성"] = stab["passed"]
+        if bot.walk_forward:
+            wf_cfg = bot.walk_forward
+            wf = walk_forward(candles, bot.strategy, wf_cfg.get("grid", {}), bot.budget, cost, bot.risk,
+                              train_bars=int(wf_cfg["train_bars"]), test_bars=int(wf_cfg["test_bars"]),
+                              base_params=bot.params, interval=bot.interval)
+            print(f"  워크포워드: {len(wf['folds'])}개 구간, 검증 거래 {wf['trades']}회, "
+                  f"기대값 {wf['expectancy_pct']:.3f}%, PF {_fmt(wf['profit_factor'])}")
+            checks["워크포워드"] = wf["trades"] > 0 and wf["expectancy_pct"] > 0 and wf["profit_factor"] >= criteria.min_profit_factor
+        else:
+            print("  워크포워드: 설정 없음 (bots.yaml 의 walk_forward)")
+
+    print("  합격 조건:")
+    for name, ok in checks.items():
+        print(f"    [{'통과' if ok else '미달'}] {name}")
+    passed = all(checks.values())
+    print(f"  판정: {'합격' if passed else '불합격'}" + ("" if validate else " (안정성·워크포워드는 --validate 로 확인)"))
+
+    if show_trades:
+        for tr in res.trades:
+            print(f"    {tr.entry_time:%Y-%m-%d %H:%M} 매수 {tr.entry_price:,.0f} → {tr.exit_time:%Y-%m-%d %H:%M} "
+                  f"매도 {tr.exit_price:,.0f} ({tr.exit_reason}) {tr.return_pct:+.2f}%")
+    return passed
