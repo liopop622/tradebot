@@ -1,0 +1,223 @@
+"""모의 거래 (Paper Trading).
+
+실제 시세로 전략을 돌리되 주문은 가상 잔고에서 처리한다. API 키를 쓰지 않으며 실제 주문은 절대 내지 않는다.
+주기적으로(예: 매시간) run_once() 를 호출하는 구조이고, 상태·기록은 파일(state_dir)에 남긴다.
+
+한 번 실행할 때 하는 일
+1. 지난 실행 이후 끝난 1시간봉을 시간순으로 보며 손절·추적 손절을 확인한다
+   (진입 뒤에 시작된 캔들만 사용. 갭으로 넘어가면 그 캔들 시가에 체결).
+2. 전략 캔들(예: 일봉)이 새로 시작됐으면 확정된 캔들로 전략을 돌려, 지금 현재가로 매수·매도한다.
+3. 상태(state.json), 거래 기록(trades.csv), 하루 한 번 잔고 기록(equity.csv)을 저장한다.
+수수료와 슬리피지는 백테스트와 같은 방식으로 반영한다.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pandas as pd
+
+from tradebot.backtest import CostModel
+from tradebot.backtest.engine import MIN_ORDER_KRW
+from tradebot.bots import BotConfig
+from tradebot.data.candles import INTERVAL_SECONDS, fetch_candles
+from tradebot.strategies import Action, BarContext
+
+TRADE_FIELDS = ["bot", "entry_time", "entry_price", "exit_time", "exit_price", "qty", "cost", "proceeds",
+                "pnl", "return_pct", "fees", "slippage_cost", "reason"]
+EQUITY_FIELDS = ["date", "bot", "price", "cash", "position_value", "equity", "return_pct"]
+
+
+@dataclass
+class PaperState:
+    bot: str
+    budget: float
+    cash: float
+    started: str
+    qty: float = 0.0
+    entry_price: float = 0.0
+    entry_time: str | None = None
+    cost: float = 0.0  # 수수료 포함 투입 금액
+    fees: float = 0.0
+    slippage_cost: float = 0.0
+    peak: float = 0.0
+    last_hour: str | None = None  # 손절 확인을 마친 마지막 1시간봉 시작 시각
+    last_bar: str | None = None  # 전략을 돌린 마지막 전략 캔들 시작 시각
+    last_equity_date: str | None = None
+    bars_held: int = 0
+    trades: int = 0
+
+    @property
+    def in_position(self) -> bool:
+        return self.qty > 0
+
+
+@dataclass
+class RunReport:
+    bot: str
+    price: float
+    equity: float
+    return_pct: float
+    events: list[str] = field(default_factory=list)
+
+
+def _iso(t: datetime | pd.Timestamp) -> str:
+    return pd.Timestamp(t).tz_convert("UTC").isoformat() if pd.Timestamp(t).tzinfo else pd.Timestamp(t, tz="UTC").isoformat()
+
+
+def load_state(path: Path, bot: BotConfig, now: datetime) -> PaperState:
+    if path.exists():
+        return PaperState(**json.loads(path.read_text(encoding="utf-8")))
+    return PaperState(bot=bot.name, budget=bot.budget, cash=bot.budget, started=_iso(now), last_hour=_iso(now))
+
+
+def save_state(path: Path, state: PaperState) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(asdict(state), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _append_csv(path: Path, fields: list[str], row: dict) -> None:
+    new = not path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        if new:
+            w.writeheader()
+        w.writerow(row)
+
+
+class PaperTrader:
+    def __init__(self, bot: BotConfig, cost: CostModel, client, state_dir: Path):
+        self.bot, self.cost, self.client = bot, cost, client
+        self.state_dir = Path(state_dir)
+        self.state_path = self.state_dir / f"{bot.name}.state.json"
+        self.trades_path = self.state_dir / "trades.csv"
+        self.equity_path = self.state_dir / "equity.csv"
+
+    # ------------------------------------------------------------ 체결
+    def _buy(self, s: PaperState, raw_price: float, when: datetime, report: RunReport) -> None:
+        amount = s.cash * self.bot.risk.position_pct / 100
+        if amount < MIN_ORDER_KRW:
+            report.events.append(f"매수 건너뜀: 주문 금액 {amount:,.0f}원 < 최소 {MIN_ORDER_KRW:,.0f}원")
+            return
+        price = raw_price * (1 + self.cost.slippage)
+        fee = amount * self.cost.fee_rate
+        qty = (amount - fee) / price
+        s.cash -= amount
+        s.qty, s.entry_price, s.entry_time, s.cost = qty, price, _iso(when), amount
+        s.fees, s.slippage_cost, s.peak, s.bars_held = fee, qty * (price - raw_price), price, 0
+        report.events.append(f"매수 {amount:,.0f}원 @ {price:,.0f}")
+
+    def _sell(self, s: PaperState, raw_price: float, when: datetime, reason: str, report: RunReport) -> None:
+        price = raw_price * (1 - self.cost.slippage)
+        gross = s.qty * price
+        fee = gross * self.cost.fee_rate
+        proceeds = gross - fee
+        pnl = proceeds - s.cost
+        _append_csv(self.trades_path, TRADE_FIELDS, {
+            "bot": s.bot, "entry_time": s.entry_time, "entry_price": round(s.entry_price, 2),
+            "exit_time": _iso(when), "exit_price": round(price, 2), "qty": s.qty, "cost": round(s.cost, 2),
+            "proceeds": round(proceeds, 2), "pnl": round(pnl, 2), "return_pct": round(pnl / s.cost * 100, 4),
+            "fees": round(s.fees + fee, 2), "slippage_cost": round(s.slippage_cost + s.qty * (raw_price - price), 2),
+            "reason": reason,
+        })
+        s.cash += proceeds
+        s.qty, s.entry_price, s.entry_time, s.cost, s.fees, s.slippage_cost, s.peak, s.bars_held = (
+            0.0, 0.0, None, 0.0, 0.0, 0.0, 0.0, 0)
+        s.trades += 1
+        report.events.append(f"매도({reason}) @ {price:,.0f}, 손익 {pnl:+,.0f}원")
+
+    # ------------------------------------------------------------ 손절
+    def _stop_level(self, s: PaperState) -> tuple[float | None, str]:
+        risk = self.bot.risk
+        stop = s.entry_price * (1 - risk.stop_loss_pct / 100) if risk.stop_loss_pct else None
+        reason = "stop_loss"
+        if risk.trailing_stop_pct:
+            trail = s.peak * (1 - risk.trailing_stop_pct / 100)
+            if stop is None or trail > stop:
+                stop, reason = trail, "trailing_stop"
+        return stop, reason
+
+    def _check_stops(self, s: PaperState, now: datetime, report: RunReport) -> None:
+        start = pd.Timestamp(s.last_hour) if s.last_hour else pd.Timestamp(now) - pd.Timedelta(hours=1)
+        hours = fetch_candles(self.client, self.bot.market, "minute60", start.to_pydatetime(), now, now=now)
+        hours = hours[hours.index > start] if s.last_hour else hours
+        for t, row in hours.iterrows():
+            s.last_hour = _iso(t)
+            if not s.in_position or t < pd.Timestamp(s.entry_time):
+                continue  # 진입 전에 시작된 캔들은 진입 전 가격이 섞여 있으므로 쓰지 않음
+            stop, reason = self._stop_level(s)
+            if stop is not None and row["open"] <= stop:
+                self._sell(s, row["open"], t.to_pydatetime(), reason, report)
+            elif stop is not None and row["low"] <= stop:
+                self._sell(s, stop, (t + pd.Timedelta(hours=1)).to_pydatetime(), reason, report)
+            else:
+                s.peak = max(s.peak, row["high"])
+
+    # ------------------------------------------------------------ 전략
+    def _run_strategy(self, s: PaperState, now: datetime, price: float, report: RunReport) -> None:
+        step = INTERVAL_SECONDS[self.bot.interval]
+        strategy = self.bot.build_strategy()
+        candles = fetch_candles(self.client, self.bot.market, self.bot.interval,
+                                now - timedelta(seconds=step * (strategy.warmup + 5)), now, now=now)
+        if len(candles) < strategy.warmup:
+            report.events.append("캔들 부족으로 전략 건너뜀")
+            return
+        bar_start = candles.index[-1] + pd.Timedelta(seconds=step)  # 지금 진행 중인 전략 캔들
+        if s.last_bar and pd.Timestamp(s.last_bar) >= bar_start:
+            return  # 이번 캔들에서 이미 전략을 돌림
+        if s.in_position:
+            s.bars_held += 1
+        ctx = BarContext(time=bar_start, open=price, history=candles, in_position=s.in_position,
+                         entry_price=s.entry_price or None, bars_held=s.bars_held)
+        for sig in strategy.on_bar(ctx):
+            if sig.action is Action.SELL and s.in_position:
+                self._sell(s, price, now, sig.reason or "signal", report)
+            elif sig.action is Action.BUY and not s.in_position:
+                if sig.price is None or price >= sig.price:
+                    self._buy(s, price, now, report)
+                else:
+                    report.events.append(f"돌파 매수 대기 (목표 {sig.price:,.0f}, 현재 {price:,.0f})")
+        s.last_bar = _iso(bar_start)
+
+    # ------------------------------------------------------------ 한 번 실행
+    def run_once(self, now: datetime | None = None) -> RunReport:
+        now = now or datetime.now(timezone.utc)
+        s = load_state(self.state_path, self.bot, now)
+        price = float(self.client.get_ticker(self.bot.market)[0]["trade_price"])
+        report = RunReport(self.bot.name, price, 0.0, 0.0)
+
+        self._check_stops(s, now, report)
+        self._run_strategy(s, now, price, report)
+
+        equity = s.cash + s.qty * price
+        report.equity, report.return_pct = equity, (equity / s.budget - 1) * 100
+        today = now.astimezone(timezone.utc).date().isoformat()
+        if s.last_equity_date != today:
+            _append_csv(self.equity_path, EQUITY_FIELDS, {
+                "date": today, "bot": s.bot, "price": price, "cash": round(s.cash, 2),
+                "position_value": round(s.qty * price, 2), "equity": round(equity, 2),
+                "return_pct": round(report.return_pct, 4)})
+            s.last_equity_date = today
+        save_state(self.state_path, s)
+        return report
+
+
+def summarize(state_dir: Path) -> str:
+    """모의 거래 누적 요약 (마크다운)."""
+    state_dir = Path(state_dir)
+    lines = ["| 봇 | 시작 | 평가 금액 | 수익률 | 거래 | 승률 | 보유 중 |", "|---|---|---|---|---|---|---|"]
+    trades = pd.read_csv(state_dir / "trades.csv") if (state_dir / "trades.csv").exists() else pd.DataFrame()
+    equity = pd.read_csv(state_dir / "equity.csv") if (state_dir / "equity.csv").exists() else pd.DataFrame()
+    for path in sorted(state_dir.glob("*.state.json")):
+        s = PaperState(**json.loads(path.read_text(encoding="utf-8")))
+        eq = equity[equity["bot"] == s.bot]["equity"].iloc[-1] if not equity.empty and (equity["bot"] == s.bot).any() else s.cash
+        t = trades[trades["bot"] == s.bot] if not trades.empty else trades
+        wins = int((t["pnl"] > 0).sum()) if len(t) else 0
+        lines.append(f"| {s.bot} | {s.started[:10]} | {eq:,.0f}원 | {(eq / s.budget - 1) * 100:+.2f}% | {len(t)}회 | "
+                     f"{(wins / len(t) * 100 if len(t) else 0):.0f}% | {'예' if s.in_position else '아니오'} |")
+    return "\n".join(lines)

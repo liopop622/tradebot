@@ -68,6 +68,11 @@ def main(argv: list[str] | None = None) -> int:
     sl.add_argument("--samples", type=int, default=10)
     sl.add_argument("--every", type=float, default=3.0, help="측정 간격 (초)")
 
+    pp = sub.add_parser("paper", help="모의 거래 (실제 주문 없음)")
+    pp.add_argument("action", choices=["run", "summary"])
+    pp.add_argument("--config", type=Path, default=Path("config/paper.yaml"))
+    pp.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+
     b = sub.add_parser("backtest", help="백테스트 실행과 합격 판정")
     b.add_argument("--config", type=Path, help="봇 설정 YAML")
     b.add_argument("--bot", action="append", help="특정 봇만 (여러 번 지정 가능)")
@@ -104,6 +109,21 @@ def main(argv: list[str] | None = None) -> int:
         for m, r in res.items():
             print(f"  {m}: 매수 평균 {r['buy_avg'] * 100:.4f}% (최대 {r['buy_max'] * 100:.4f}%), "
                   f"매도 평균 {r['sell_avg'] * 100:.4f}% (최대 {r['sell_max'] * 100:.4f}%)")
+        return 0
+
+    if args.cmd == "paper":
+        from tradebot.paper import PaperTrader, summarize
+        if args.action == "run":
+            cfg = load_config(args.config)
+            if cfg.mode != "paper":
+                ap.error("모의 거래는 mode: paper 설정에서만 실행합니다.")
+            client = UpbitClient()
+            for bot in (b for b in cfg.bots if b.enabled):
+                r = PaperTrader(bot, cfg.cost, client, args.state_dir).run_once()
+                print(f"{r.bot}: 현재가 {r.price:,.0f}원, 평가 금액 {r.equity:,.0f}원 ({r.return_pct:+.2f}%)")
+                for e in r.events:
+                    print(f"  - {e}")
+        print(summarize(args.state_dir))
         return 0
 
     if args.cmd == "fetch":

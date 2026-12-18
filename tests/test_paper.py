@@ -1,0 +1,91 @@
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+import pytest
+
+from tradebot.backtest import CostModel, RiskRules
+from tradebot.bots import BotConfig
+from tradebot.paper import PaperTrader, summarize
+
+UTC = timezone.utc
+
+
+def row(t, o, h, l, c):
+    return {"candle_date_time_utc": t.strftime("%Y-%m-%dT%H:%M:%S"), "opening_price": o, "high_price": h,
+            "low_price": l, "trade_price": c, "candle_acc_trade_volume": 1.0, "candle_acc_trade_price": c}
+
+
+class FakeClient:
+    """일봉·1시간봉을 시간 함수로 만들어 주는 가짜 업비트."""
+
+    def __init__(self, daily, hourly, price):
+        self.daily, self.hourly, self.price = daily, hourly, price  # dict[datetime] -> (o,h,l,c)
+
+    def get_ticker(self, market):
+        return [{"trade_price": self.price}]
+
+    def get_candles(self, market, interval, count=200, to=None):
+        to_dt = datetime.strptime(to, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        src = self.daily if interval == "day" else self.hourly
+        rows = [row(t, *v) for t, v in sorted(src.items(), reverse=True) if t < to_dt]
+        return rows[:count]
+
+
+def bot(**risk):
+    return BotConfig("T", "KRW-ETH", "day", 100_000, "ma_cross", {"short": 2, "long": 3},
+                     RiskRules(**{"position_pct": 30, **risk}))
+
+
+def days(closes, start=datetime(2026, 1, 1, tzinfo=UTC)):
+    return {start + timedelta(days=i): (c, c, c, c) for i, c in enumerate(closes)}
+
+
+NO_COST = CostModel(0.0, 0.0)
+
+
+def test_buy_on_golden_cross_then_no_repeat(tmp_path):
+    d = days([100, 100, 100, 110, 120])  # 1/1~1/5 확정
+    now = datetime(2026, 1, 6, 0, 5, tzinfo=UTC)
+    c = FakeClient(d, {}, price=121)
+    pt = PaperTrader(bot(), NO_COST, c, tmp_path)
+    r = pt.run_once(now)
+    assert any("매수 30,000원" in e for e in r.events)
+    assert r.equity == pytest.approx(100_000)
+    # 같은 날 다시 실행해도 또 사지 않는다
+    r2 = pt.run_once(now + timedelta(minutes=60))
+    assert not any("매수" in e for e in r2.events)
+
+
+def test_trailing_stop_from_hourly_candles(tmp_path):
+    d = days([100, 100, 100, 110, 120])
+    now = datetime(2026, 1, 6, 0, 5, tzinfo=UTC)
+    c = FakeClient(d, {}, price=100)
+    pt = PaperTrader(bot(trailing_stop_pct=10), NO_COST, c, tmp_path)
+    pt.run_once(now)  # 100 에 매수
+    # 01:00 캔들 최고 120 → 02:00 캔들 저가 105 (120*0.9=108 아래) → 108 에 청산
+    c.hourly = {datetime(2026, 1, 6, 0, tzinfo=UTC): (100, 101, 99, 100),   # 진입 전 시작 → 무시
+                datetime(2026, 1, 6, 1, tzinfo=UTC): (100, 120, 100, 119),
+                datetime(2026, 1, 6, 2, tzinfo=UTC): (119, 119, 105, 106)}
+    c.price = 106
+    r = pt.run_once(datetime(2026, 1, 6, 3, 5, tzinfo=UTC))
+    assert any("trailing_stop" in e and "108" in e for e in r.events)
+    trades = pd.read_csv(tmp_path / "trades.csv")
+    assert trades["reason"].tolist() == ["trailing_stop"]
+    assert trades["pnl"].iloc[0] == pytest.approx(30_000 * 0.08)
+
+
+def test_sell_on_dead_cross_with_costs(tmp_path):
+    cost = CostModel(0.0005, 0.0005)
+    d = days([100, 100, 100, 110, 120])
+    c = FakeClient(d, {}, price=120)
+    pt = PaperTrader(bot(), cost, c, tmp_path)
+    pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))
+    c.daily = days([100, 100, 100, 110, 120, 90, 80])
+    c.price = 80
+    r = pt.run_once(datetime(2026, 1, 8, 0, 5, tzinfo=UTC))
+    assert any("매도(dead_cross)" in e for e in r.events)
+    t = pd.read_csv(tmp_path / "trades.csv").iloc[0]
+    assert t["fees"] > 0 and t["slippage_cost"] > 0 and t["pnl"] < 0
+    md = summarize(tmp_path)
+    assert "| T |" in md and "1회" in md
+    assert len(pd.read_csv(tmp_path / "equity.csv")) == 2  # 하루 한 줄

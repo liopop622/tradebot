@@ -1,0 +1,45 @@
+name: paper
+
+# 모의 거래: 매시간 실제 시세로 가상 잔고를 갱신한다 (API 키 없음, 실제 주문 없음).
+# 상태와 기록은 paper-state 브랜치의 paper/ 폴더에 저장된다.
+on:
+  schedule:
+    - cron: "5 * * * *"   # 매시 5분 (한국시간 매일 09:05 실행에서 일봉 전략 판단)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: paper-state
+          path: state
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 모의 거래 실행
+        shell: bash
+        run: |
+          python -m tradebot paper run --config config/paper.yaml --state-dir state/paper | tee out.txt
+          { echo '```'; grep -v '^|' out.txt; echo '```'; grep '^|' out.txt; } >> "$GITHUB_STEP_SUMMARY"
+      - name: 기록 저장
+        shell: bash
+        run: |
+          cd state
+          git config user.name "tradebot-paper"
+          git config user.email "tradebot-paper@users.noreply.github.com"
+          git add paper
+          if git diff --cached --quiet; then echo "변경 없음"; exit 0; fi
+          git commit -q -m "paper: $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q origin HEAD:paper-state

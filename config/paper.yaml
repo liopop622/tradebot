@@ -1,0 +1,16 @@
+# 모의 거래 설정 (실제 주문 없음, API 키 불필요). 형식은 bots.example.yaml 과 같습니다.
+# 백테스트 합격 설정: 이더리움 일봉 이동평균 교차 + 투자 비중 30% + 추적 손절 10% (2026-12-18)
+
+mode: paper
+
+cost:
+  fee_rate: 0.0005   # 수수료 0.05%
+  slippage: 0.0005   # 호가창 실측 최대값 기준 0.05%
+
+bots:
+  - name: ETH_MA_SAFE
+    market: KRW-ETH
+    interval: day
+    budget: 100000   # 실전 예정 금액 10만 원 기준
+    strategy: {name: ma_cross, params: {short: 20, long: 60}}
+    risk: {stop_loss_pct: 12, trailing_stop_pct: 10, position_pct: 30}

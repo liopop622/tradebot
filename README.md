@@ -63,6 +63,16 @@ config/bots.example.yaml  봇 6개 예시 (비트코인·이더리움 × 전략 
 
 GitHub 에서 돌리기: Actions 탭 → backtest → Run workflow (PC 필요 없음).
 
+## 모의 거래
+
+`config/paper.yaml` 의 봇을 GitHub Actions(`paper` 워크플로)가 매시간 실제 시세로 돌립니다. 실제 주문은 없습니다.
+기록은 `paper-state` 브랜치의 `paper/` 폴더(`trades.csv` 거래, `equity.csv` 하루 한 번 잔고, `*.state.json` 현재 상태)에 쌓입니다.
+
+```bash
+python -m tradebot paper run --config config/paper.yaml --state-dir state/paper   # 로컬에서 한 번 실행
+python -m tradebot paper summary --state-dir state/paper
+```
+
 ## 개발 규칙
 
 - `main` 은 검증된 코드만 들어가는 곳이고, 실거래는 `main` 이 아니라 버전 태그(예: `v0.1.0`)로만 배포합니다.
