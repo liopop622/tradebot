@@ -3,7 +3,17 @@
 업비트 자동거래 봇. 명세서는 [docs/SPEC.md](docs/SPEC.md).
 
 현재 들어 있는 것: 업비트 시세·캔들 조회와 CSV 저장, 전략 플러그인 구조, 봇별 설정, 전략 3개(변동성 돌파·이동평균 교차·RSI)와 공통 하락장 필터(`trend_ma`), 백테스트 엔진과 합격 판정.
-아직 없는 것: 주문 기능, 모의 거래(F3), 실시간 리스크 관리(F5), 거래 기록 DB(F6).
+모의 거래(GitHub Actions, 매시간)도 돌아가는 중입니다.
+아직 없는 것: 실제 주문 기능, 실시간 리스크 관리(F5), 거래 기록 DB(F6).
+
+## 현재 결정 사항 (2026-12-18)
+
+- 첫 전략: ETH 일봉 이동평균 교차(20/60), 투자 비중 30%, 추적 손절 10%, 고정 손절 12%
+- 비용 가정: 수수료 0.05% + 슬리피지 0.05% (실측 BTC 0.02%, ETH 0.03%)
+- 운용 예정 금액: 약 10만 원
+- 백테스트·모의 거래는 GitHub Actions에서 실행, 모의 거래 기록은 `paper-state` 브랜치
+- 실거래는 버전 태그로만 배포하고, 고정 IP 서버가 필요합니다 (업비트 허용 IP 때문)
+- 자세한 내용은 [docs/SPEC.md](docs/SPEC.md) §0
 
 ## 설치
 
@@ -34,7 +44,7 @@ python -m tradebot backtest --config config/bots.yaml --start 2021-01-01 --param
 
 결과에는 총·연환산 수익률, MDD, 승률, 기대값, Profit Factor, 샤프 비율, 단순 보유 대비 성과와
 명세서의 합격 조건(기대값 > 0, PF ≥ 1.3, MDD ≤ 20%, 거래 30회 이상, 파라미터 ±20% 안정성, 워크포워드) 판정이 나옵니다.
-수수료 0.05%(매수·매도 양쪽)와 슬리피지 0.1%를 뺀 결과입니다.
+수수료 0.05%(매수·매도 양쪽)와 슬리피지 0.05%를 뺀 결과입니다.
 
 ## 구조
 
@@ -48,7 +58,11 @@ tradebot/
   backtest/metrics.py     지표와 합격 조건
   backtest/validation.py  파라미터 안정성, 워크포워드
   bots/config.py          봇 설정 (YAML)
-config/bots.example.yaml  봇 6개 예시 (비트코인·이더리움 × 전략 3개)
+  paper.py                모의 거래 (가상 잔고, 매시간 실행)
+  data/slippage.py        호가창으로 슬리피지 측정
+  strategies/ma_cross.py, rsi_reversion.py   나머지 전략
+config/bots.example.yaml  백테스트 비교용 봇 7개 (합격 1개 ETH_MA_SAFE + 불합격 6개)
+config/paper.yaml         모의 거래 설정 (합격한 ETH_MA_SAFE)
 ```
 
 ### 봇 여러 개 운용
