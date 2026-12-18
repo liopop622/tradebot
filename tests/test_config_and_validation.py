@@ -48,3 +48,10 @@ def test_cli_backtest_csv(random_candles, tmp_path, capsys):
     out = capsys.readouterr().out
     assert code in (0, 1)
     assert "기대값(거래당)" in out and "Profit Factor" in out and "판정:" in out and "워크포워드" in out
+
+
+def test_cli_overrides(random_candles, tmp_path, capsys):
+    path = tmp_path / "KRW-TEST_day.csv"
+    random_candles.to_csv(path)
+    main(["backtest", "--csv", str(path), "--fee-rate", "0", "--slippage", "0", "--no-risk"])
+    assert "수수료 0% · 슬리피지 0%" in capsys.readouterr().out
