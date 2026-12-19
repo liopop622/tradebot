@@ -188,3 +188,29 @@ def test_no_loss_limits_when_not_configured(tmp_path):
     c.price = 50
     r = pt.run_once(datetime(2026, 1, 6, 1, 5, tzinfo=UTC))
     assert r.events == []
+
+
+def test_loss_limit_rechecked_after_strategy_sell(tmp_path):
+    """매도 비용으로 한도를 넘으면 같은 캔들의 매수 신호로 다시 사지 않는다."""
+    from tradebot.paper import load_state, save_state
+    from tradebot.strategies import Action, Signal
+    cost = CostModel(0.01, 0.0)  # 수수료 1%
+    pt = PaperTrader(limit_bot(), cost, FakeClient(days([100] * 5), {}, price=100), tmp_path)
+    s = load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC))
+    # 30,000원 → 평가 28,600 (손실 1,400 < 1,500). 매도 수수료 1%로 실제 손실 1,686
+    s.qty, s.cash, s.entry_price, s.cost, s.day, s.day_start_equity, s.last_equity = 286.0, 0.0, 100.0, 30_000, \
+        "2026-01-06", 30_000, 30_000
+    s.entry_time = "2026-01-05T00:00:00+00:00"
+    save_state(pt.state_path, s)
+    pt.client.price = 100
+
+    class SellThenBuy:
+        warmup = 1
+        def on_bar(self, ctx):
+            return [Signal(Action.SELL, reason="x"), Signal(Action.BUY)]
+
+    pt.bot = BotConfig("L", "KRW-ETH", "day", 30_000, "ma_cross", {"short": 2, "long": 3}, pt.bot.risk)
+    object.__setattr__(pt.bot, "build_strategy", lambda: SellThenBuy())  # noqa: B010
+    r = pt.run_once(datetime(2026, 1, 6, 1, 5, tzinfo=UTC))
+    assert any("일일 손실 한도" in e for e in r.events)
+    assert not any(e.startswith("매수") for e in r.events)

@@ -228,6 +228,10 @@ class PaperTrader:
         for sig in strategy.on_bar(ctx):
             if sig.action is Action.SELL and s.in_position:
                 self._sell(s, price, now, sig.reason or "signal", report)
+                if not halted:  # 매도 비용까지 반영해 손실 한도를 다시 확인 (같은 캔들의 재매수 방지)
+                    halted = self._check_loss_limits(s, now, price, report)
+                if s.loss_stopped_at:
+                    break
             elif sig.action is Action.BUY and not s.in_position and halted:
                 report.events.append("정지 중: 매수 신호 무시")
             elif sig.action is Action.BUY and not s.in_position:
