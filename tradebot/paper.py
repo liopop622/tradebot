@@ -12,8 +12,8 @@
 손실 한도 (봇 설정 risk, SPEC F5):
 - 일일 손실 한도(daily_loss_pct): 한국시간 하루 동안 평가 금액이 예산의 N% 이상 줄면 그날은 새 매수를 하지 않는다.
   기준은 전날 마지막 실행 때의 평가 금액. 다음 날(한국시간 0시 이후) 자동으로 풀린다.
-- 누적 손실 한도(max_loss_pct): 평가 금액이 시작 예산보다 N% 이상 줄면 보유 코인을 모두 팔고 그 봇을 완전히 멈춘다.
-  자동으로 풀리지 않는다 (점검 후 봇 상태를 새로 시작해야 함).
+- 누적 손실 한도(max_loss_pct): 평가 금액이 시작 예산보다 N% 이상 줄면 그 봇은 더 이상 새로 사지 않는다.
+  보유 코인은 바로 팔지 않고 손절·매도 신호대로 정리한다. 자동으로 풀리지 않는다 (점검 후 봇 상태를 새로 시작해야 함).
 수수료와 슬리피지는 백테스트와 같은 방식으로 반영한다.
 """
 
@@ -71,7 +71,7 @@ class PaperState:
     def loss_label(self, now: datetime) -> str | None:
         """손실 한도에 걸려 있으면 사람이 읽을 설명, 아니면 None."""
         if self.loss_stopped_at:
-            return "누적 손실 한도로 완전 정지"
+            return "누적 손실 한도로 정지 (새 매수 안 함)"
         if self.buy_blocked_day == _kst_day(now):
             return "일일 손실 한도로 오늘 새 매수 중단"
         return None
@@ -230,8 +230,6 @@ class PaperTrader:
                 self._sell(s, price, now, sig.reason or "signal", report)
                 if not halted:  # 매도 비용까지 반영해 손실 한도를 다시 확인 (같은 캔들의 재매수 방지)
                     halted = self._check_loss_limits(s, now, price, report)
-                if s.loss_stopped_at:
-                    break
             elif sig.action is Action.BUY and not s.in_position and halted:
                 report.events.append("정지 중: 매수 신호 무시")
             elif sig.action is Action.BUY and not s.in_position:
@@ -247,18 +245,18 @@ class PaperTrader:
     def _check_loss_limits(self, s: PaperState, now: datetime, price: float, report: RunReport) -> bool:
         """누적·일일 손실 한도를 확인한다. 새 매수를 막아야 하면 True."""
         risk = self.bot.risk
+        if s.loss_stopped_at:
+            return True
         equity = s.cash + s.qty * price
         total_loss = s.budget - equity
         if risk.max_loss_pct and total_loss >= s.budget * risk.max_loss_pct / 100:
-            if s.in_position:
-                self._sell(s, price, now, "loss_limit", report)
             s.pending_buy = s.pending_until = None
             s.loss_stopped_at = _iso(now)
-            equity = s.cash
             report.events.append(
-                f"🚨 누적 손실 한도({risk.max_loss_pct:g}%) 도달: 손실 {s.budget - equity:,.0f}원 "
-                f"(시작 {s.budget:,.0f}원 → {equity:,.0f}원). 보유 코인을 모두 팔고 이 봇을 완전히 멈췄습니다. "
-                "점검 후 다시 시작하기 전까지 매매하지 않습니다.")
+                f"🚨 누적 손실 한도({risk.max_loss_pct:g}%) 도달: 손실 {total_loss:,.0f}원 "
+                f"(시작 {s.budget:,.0f}원 → {equity:,.0f}원). 이 봇은 더 이상 새로 사지 않습니다. "
+                + ("보유 코인은 손절·매도 신호대로 정리합니다. " if s.in_position else "")
+                + "점검 후 다시 시작하기 전까지 정지 상태가 유지됩니다.")
             return True
         today = _kst_day(now)
         if s.buy_blocked_day == today:
@@ -284,21 +282,17 @@ class PaperTrader:
         price = float(self.client.get_ticker(self.bot.market)[0]["trade_price"])
         report = RunReport(self.bot.name, price, 0.0, 0.0)
 
-        if s.loss_stopped_at:
-            sell_all = True  # 누적 손실 한도로 완전 정지한 봇: 혹시 남은 코인이 있으면 팔고 아무것도 하지 않음
         today = _kst_day(now)
         if s.day != today:  # 한국시간 새 날: 일일 손실 기준을 전날 마지막 평가 금액으로
             s.day = today
             s.day_start_equity = s.last_equity if s.last_equity is not None else s.cash + s.qty * price
-        halted = halted or sell_all or s.buy_blocked_day == today
+        halted = halted or sell_all or s.buy_blocked_day == today or bool(s.loss_stopped_at)
 
         self._check_stops(s, now, report, halted)
         if sell_all and s.in_position:
-            self._sell(s, price, now, "loss_limit" if s.loss_stopped_at else "kill_switch", report)
-        if not s.loss_stopped_at:
-            halted = self._check_loss_limits(s, now, price, report) or halted
-        if not s.loss_stopped_at:
-            self._run_strategy(s, now, price, report, halted)
+            self._sell(s, price, now, "kill_switch", report)
+        halted = self._check_loss_limits(s, now, price, report) or halted
+        self._run_strategy(s, now, price, report, halted)
 
         equity = s.cash + s.qty * price
         s.last_equity = equity

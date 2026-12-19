@@ -159,25 +159,31 @@ def test_daily_loss_uses_previous_day_close_as_baseline(tmp_path):
     assert load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC)).buy_blocked_day is None
 
 
-def test_max_loss_limit_sells_and_stops_bot_for_good(tmp_path):
-    from tradebot.paper import load_state, status_text
+def test_max_loss_limit_stops_buying_but_keeps_position(tmp_path):
+    from tradebot.paper import load_state, save_state, status_text
     d = days([100, 100, 100, 110, 120])
     c = FakeClient(d, {}, price=100)
-    pt = PaperTrader(limit_bot(), NO_COST, c, tmp_path)
+    pt = PaperTrader(limit_bot(daily_loss_pct=None, stop_loss_pct=30), NO_COST, c, tmp_path)
     pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))  # 30,000원어치 매수 @100
     c.price = 80  # 평가 24,000원 → 누적 손실 6,000원 = 20%
     r = pt.run_once(datetime(2026, 1, 6, 1, 5, tzinfo=UTC))
     assert any("누적 손실 한도" in e for e in r.events)
-    trades = pd.read_csv(tmp_path / "trades.csv")
-    assert trades["reason"].tolist() == ["loss_limit"]
+    assert not (tmp_path / "trades.csv").exists()  # 바로 팔지 않음
     s = load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC))
-    assert s.loss_stopped_at and not s.in_position and s.cash == pytest.approx(24_000)
-    # 며칠 뒤 가격이 올라 매수 신호가 와도 아무것도 하지 않는다
+    assert s.loss_stopped_at and s.in_position
+    assert "누적 손실 한도로 정지" in status_text(tmp_path, {"KRW-ETH": 80}, {"L": "KRW-ETH"}, "실행 중")
+    # 매도 신호(데드 크로스)는 그대로 따른다
+    c.daily = days([100, 100, 100, 110, 120, 80, 70])
+    c.price = 70
+    r = pt.run_once(datetime(2026, 1, 8, 0, 5, tzinfo=UTC))
+    assert any("매도(dead_cross)" in e for e in r.events)
+    # 며칠 뒤 가격이 올라 매수 신호가 와도 사지 않고, 알림도 다시 보내지 않는다
+    s = load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC))
     c.daily = days([100, 100, 100, 110, 120, 80, 70, 90, 130])
     c.price = 130
     r = pt.run_once(datetime(2026, 1, 10, 0, 5, tzinfo=UTC))
-    assert r.events == []
-    assert "누적 손실 한도로 완전 정지" in status_text(tmp_path, {"KRW-ETH": 130}, {"L": "KRW-ETH"}, "실행 중")
+    assert any("매수 신호 무시" in e for e in r.events)
+    assert not any(e.startswith("매수") or "누적 손실 한도" in e for e in r.events)
 
 
 def test_no_loss_limits_when_not_configured(tmp_path):

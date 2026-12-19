@@ -15,7 +15,7 @@ bots:
     strategy: {name: ma_cross, params: {short: 20, long: 60}}
     risk: {stop_loss_pct: 12, trailing_stop_pct: 10, position_pct: 30,
            daily_loss_pct: 5,    # 하루(한국시간) 손실이 예산의 5% 이상 → 그날 새 매수 중단 (예산 3만 원이면 1,500원)
-           max_loss_pct: 20}     # 누적 손실이 예산의 20% → 전량 매도 후 봇 완전 정지 (예산 3만 원이면 6,000원)
+           max_loss_pct: 20}     # 누적 손실이 예산의 20% → 새 매수 영구 중단 (보유분은 손절·신호대로) (예산 3만 원이면 6,000원)
     # 백테스트 기대치 (2021-01~2026-12, 수수료 0.05%, 슬리피지 0.05%). 현황 페이지에서 실제 결과와 비교하는 용도.
     expected: {annual_return_pct: 9.5, total_return_pct: 72, max_drawdown_pct: 18.8, profit_factor: 1.43,
                trades_per_year: 18.7, period: "2021-01~2026-12"}

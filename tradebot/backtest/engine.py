@@ -38,7 +38,7 @@ class RiskRules:
     position_pct: float = 100.0  # 매수 시 현재 현금의 몇 %를 쓸지
     # 아래 두 한도는 모의·실거래 실행에서만 쓴다 (백테스트 엔진은 적용하지 않음, SPEC F5).
     daily_loss_pct: float | None = None  # 예: 5 -> 하루(한국시간) 손실이 예산의 5% 이상이면 그날 새 매수 중단
-    max_loss_pct: float | None = None  # 예: 20 -> 누적 손실이 예산의 20%에 닿으면 전량 매도 후 봇 완전 정지
+    max_loss_pct: float | None = None  # 예: 20 -> 누적 손실이 예산의 20%에 닿으면 그 봇은 새 매수 영구 중단
 
 
 @dataclass
