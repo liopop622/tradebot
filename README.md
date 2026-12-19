@@ -65,7 +65,7 @@ dashboard/index.html      현황 페이지 (GitHub Pages)
   data/slippage.py        호가창으로 슬리피지 측정
   strategies/ma_cross.py, rsi_reversion.py   나머지 전략
 config/bots.example.yaml  백테스트 비교용 봇 7개 (합격 1개 ETH_MA_SAFE + 불합격 6개)
-config/paper.yaml         모의 거래 설정 (합격한 ETH_MA_SAFE)
+config/paper.yaml         모의 거래 설정 (합격한 ETH_MA_SAFE + 작동 점검용 BTC_TEST_1H)
 ```
 
 ### 봇 여러 개 운용

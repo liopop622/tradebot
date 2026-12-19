@@ -19,3 +19,15 @@ bots:
     # 백테스트 기대치 (2021-01~2026-12, 수수료 0.05%, 슬리피지 0.05%). 현황 페이지에서 실제 결과와 비교하는 용도.
     expected: {annual_return_pct: 9.5, total_return_pct: 72, max_drawdown_pct: 18.8, profit_factor: 1.43,
                trades_per_year: 18.7, period: "2021-01~2026-12"}
+
+  # 점검용 봇 (2026-12-19 추가): 수익 검증이 아니라 매수·매도·손절·텔레그램 알림·손실 한도가 실제 환경에서
+  # 제대로 작동하는지 빨리 확인하려는 용도. 1시간봉 짧은 이동평균이라 하루 한두 번꼴로 사고판다 (수수료 때문에 손해 가능).
+  # 백테스트 합격 전략이 아니므로 실거래로 올리지 않는다. 가상 돈이라 실돈과 무관.
+  - name: BTC_TEST_1H
+    market: KRW-BTC
+    interval: minute60
+    budget: 100000
+    strategy: {name: ma_cross, params: {short: 10, long: 30}}
+    risk: {stop_loss_pct: 3, trailing_stop_pct: 3, position_pct: 50,
+           daily_loss_pct: 2,    # 점검용으로 낮게: 하루 손실이 예산의 2%(2,000원) 이상 → 그날 새 매수 중단
+           max_loss_pct: 10}     # 누적 손실이 예산의 10%(1만 원) → 새 매수 영구 중단

@@ -220,3 +220,34 @@ def test_loss_limit_rechecked_after_strategy_sell(tmp_path):
     r = pt.run_once(datetime(2026, 1, 6, 1, 5, tzinfo=UTC))
     assert any("일일 손실 한도" in e for e in r.events)
     assert not any(e.startswith("매수") for e in r.events)
+
+
+def test_paper_config_has_hourly_test_bot():
+    from tradebot.bots import load_config
+    cfg = load_config("config/paper.yaml")
+    assert cfg.mode == "paper"
+    assert [b.name for b in cfg.bots] == ["ETH_MA_SAFE", "BTC_TEST_1H"]
+    b = cfg.bot("BTC_TEST_1H")
+    assert b.interval == "minute60" and b.risk.daily_loss_pct == 2 and b.risk.max_loss_pct == 10
+
+
+def test_hourly_bot_trades_each_new_hour(tmp_path):
+    """1시간봉 봇: 새 1시간봉마다 전략을 돌려 사고판다. 두 봇이 같은 기록 폴더를 써도 서로 섞이지 않는다."""
+    start = datetime(2026, 1, 6, 0, tzinfo=UTC)
+    h = {start + timedelta(hours=i): (c, c, c, c) for i, c in enumerate([100, 100, 100, 110, 120])}
+    c = FakeClient(days([100, 100, 100, 100, 100]), h, price=121)
+    hourly = BotConfig("H", "KRW-BTC", "minute60", 100_000, "ma_cross", {"short": 2, "long": 3},
+                       RiskRules(position_pct=50))
+    daily = PaperTrader(bot(), NO_COST, c, tmp_path)
+    pt = PaperTrader(hourly, NO_COST, c, tmp_path)
+    r = pt.run_once(datetime(2026, 1, 6, 5, 17, tzinfo=UTC))
+    assert any("매수 50,000원" in e for e in r.events)
+    assert not any("매수" in e for e in daily.run_once(datetime(2026, 1, 6, 5, 17, tzinfo=UTC)).events)
+    # 같은 시간 안에 다시 돌려도 그대로, 다음 시간에 하락 교차가 나오면 판다
+    assert not pt.run_once(datetime(2026, 1, 6, 5, 40, tzinfo=UTC)).events
+    h.update({start + timedelta(hours=5): (121, 121, 119, 119), start + timedelta(hours=6): (119, 119, 80, 80)})
+    c.price = 80
+    r = pt.run_once(datetime(2026, 1, 6, 7, 17, tzinfo=UTC))
+    assert any("dead_cross" in e for e in r.events)
+    assert set(pd.read_csv(tmp_path / "trades.csv")["bot"]) == {"H"}
+    assert {p.name for p in tmp_path.glob("*.state.json")} == {"H.state.json", "T.state.json"}
