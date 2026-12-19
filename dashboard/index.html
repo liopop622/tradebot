@@ -234,7 +234,7 @@ function drawChart(box, bot, pts, budget) {
 
 function botCard(bot) {
   const c = el("div", { class: "card" });
-  const badgeCls = bot.status === "보유 중" ? "hold" : bot.status === "기록 없음" ? "wait" : "run";
+  const badgeCls = bot.status.includes("손실 한도") ? "stop" : bot.status === "보유 중" ? "hold" : bot.status === "기록 없음" ? "wait" : "run";
   const head = el("div", { class: "row" },
     el("div", {}, el("h2", { text: bot.name }),
       el("div", { class: "sub", text: `${bot.market} · ${INTERVAL[bot.interval] || bot.interval} · ${STRATEGY[bot.strategy] || bot.strategy}` +

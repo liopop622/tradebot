@@ -9,6 +9,11 @@
 2. 전략 캔들(예: 일봉)이 새로 시작됐으면 확정된 캔들로 전략을 돌려, 지금 현재가로 매수·매도한다.
 3. 상태(state.json), 거래 기록(trades.csv), 하루 한 번 잔고 기록(equity.csv)을 저장한다.
 비상 정지 중(halted)에는 새 매수를 하지 않고, sell_all 이면 보유 코인을 현재가로 판다 (tradebot/control.py).
+손실 한도 (봇 설정 risk, SPEC F5):
+- 일일 손실 한도(daily_loss_pct): 한국시간 하루 동안 평가 금액이 예산의 N% 이상 줄면 그날은 새 매수를 하지 않는다.
+  기준은 전날 마지막 실행 때의 평가 금액. 다음 날(한국시간 0시 이후) 자동으로 풀린다.
+- 누적 손실 한도(max_loss_pct): 평가 금액이 시작 예산보다 N% 이상 줄면 그 봇은 더 이상 새로 사지 않는다.
+  보유 코인은 바로 팔지 않고 손절·매도 신호대로 정리한다. 자동으로 풀리지 않는다 (점검 후 봇 상태를 새로 시작해야 함).
 수수료와 슬리피지는 백테스트와 같은 방식으로 반영한다.
 """
 
@@ -53,10 +58,23 @@ class PaperState:
     trades: int = 0
     pending_buy: float | None = None  # 아직 닿지 않은 돌파 매수 목표가 (이번 전략 캔들 동안 유효)
     pending_until: str | None = None  # 목표가가 유효한 마지막 시각 (전략 캔들 끝)
+    last_equity: float | None = None  # 마지막 실행 때 평가 금액
+    day: str | None = None  # 일일 손실을 재는 날짜 (한국시간)
+    day_start_equity: float | None = None  # 그날 시작 평가 금액 (전날 마지막 실행 기준)
+    buy_blocked_day: str | None = None  # 일일 손실 한도로 새 매수를 멈춘 날짜 (한국시간)
+    loss_stopped_at: str | None = None  # 누적 손실 한도로 완전 정지한 시각 (None 이면 정상)
 
     @property
     def in_position(self) -> bool:
         return self.qty > 0
+
+    def loss_label(self, now: datetime) -> str | None:
+        """손실 한도에 걸려 있으면 사람이 읽을 설명, 아니면 None."""
+        if self.loss_stopped_at:
+            return "누적 손실 한도로 정지 (새 매수 안 함)"
+        if self.buy_blocked_day == _kst_day(now):
+            return "일일 손실 한도로 오늘 새 매수 중단"
+        return None
 
 
 @dataclass
@@ -66,6 +84,13 @@ class RunReport:
     equity: float
     return_pct: float
     events: list[str] = field(default_factory=list)
+
+
+KST = timezone(timedelta(hours=9))
+
+
+def _kst_day(t: datetime) -> str:
+    return pd.Timestamp(t).tz_convert(KST).date().isoformat()
 
 
 def _iso(t: datetime | pd.Timestamp) -> str:
@@ -203,6 +228,8 @@ class PaperTrader:
         for sig in strategy.on_bar(ctx):
             if sig.action is Action.SELL and s.in_position:
                 self._sell(s, price, now, sig.reason or "signal", report)
+                if not halted:  # 매도 비용까지 반영해 손실 한도를 다시 확인 (같은 캔들의 재매수 방지)
+                    halted = self._check_loss_limits(s, now, price, report)
             elif sig.action is Action.BUY and not s.in_position and halted:
                 report.events.append("정지 중: 매수 신호 무시")
             elif sig.action is Action.BUY and not s.in_position:
@@ -214,6 +241,38 @@ class PaperTrader:
                     report.events.append(f"돌파 매수 대기 (목표 {sig.price:,.0f}, 현재 {price:,.0f})")
         s.last_bar = _iso(bar_start)
 
+    # ------------------------------------------------------------ 손실 한도
+    def _check_loss_limits(self, s: PaperState, now: datetime, price: float, report: RunReport) -> bool:
+        """누적·일일 손실 한도를 확인한다. 새 매수를 막아야 하면 True."""
+        risk = self.bot.risk
+        if s.loss_stopped_at:
+            return True
+        equity = s.cash + s.qty * price
+        total_loss = s.budget - equity
+        if risk.max_loss_pct and total_loss >= s.budget * risk.max_loss_pct / 100:
+            s.pending_buy = s.pending_until = None
+            s.loss_stopped_at = _iso(now)
+            report.events.append(
+                f"🚨 누적 손실 한도({risk.max_loss_pct:g}%) 도달: 손실 {total_loss:,.0f}원 "
+                f"(시작 {s.budget:,.0f}원 → {equity:,.0f}원). 이 봇은 더 이상 새로 사지 않습니다. "
+                + ("보유 코인은 손절·매도 신호대로 정리합니다. " if s.in_position else "")
+                + "점검 후 다시 시작하기 전까지 정지 상태가 유지됩니다.")
+            return True
+        today = _kst_day(now)
+        if s.buy_blocked_day == today:
+            return True
+        base = s.day_start_equity if s.day_start_equity is not None else equity
+        day_loss = base - equity
+        if risk.daily_loss_pct and day_loss >= s.budget * risk.daily_loss_pct / 100:
+            s.buy_blocked_day = today
+            if s.pending_buy is not None:
+                s.pending_buy = s.pending_until = None
+            report.events.append(
+                f"⚠️ 일일 손실 한도({risk.daily_loss_pct:g}%) 도달: 오늘 손실 {day_loss:,.0f}원. "
+                "오늘(한국시간)은 새로 사지 않습니다. 보유 코인은 손절 규칙대로 유지하고, 내일 자동으로 다시 시작합니다.")
+            return True
+        return False
+
     # ------------------------------------------------------------ 한 번 실행
     def run_once(self, now: datetime | None = None, halted: bool = False, sell_all: bool = False) -> RunReport:
         """halted: 비상 정지 (새 매수 안 함). sell_all: 정지 + 보유 코인 전량 매도."""
@@ -223,20 +282,28 @@ class PaperTrader:
         price = float(self.client.get_ticker(self.bot.market)[0]["trade_price"])
         report = RunReport(self.bot.name, price, 0.0, 0.0)
 
+        today = _kst_day(now)
+        if s.day != today:  # 한국시간 새 날: 일일 손실 기준을 전날 마지막 평가 금액으로
+            s.day = today
+            s.day_start_equity = s.last_equity if s.last_equity is not None else s.cash + s.qty * price
+        halted = halted or sell_all or s.buy_blocked_day == today or bool(s.loss_stopped_at)
+
         self._check_stops(s, now, report, halted)
         if sell_all and s.in_position:
             self._sell(s, price, now, "kill_switch", report)
+        halted = self._check_loss_limits(s, now, price, report) or halted
         self._run_strategy(s, now, price, report, halted)
 
         equity = s.cash + s.qty * price
+        s.last_equity = equity
         report.equity, report.return_pct = equity, (equity / s.budget - 1) * 100
-        today = now.astimezone(timezone.utc).date().isoformat()
-        if s.last_equity_date != today:
+        utc_day = now.astimezone(timezone.utc).date().isoformat()
+        if s.last_equity_date != utc_day:
             _append_csv(self.equity_path, EQUITY_FIELDS, {
-                "date": today, "bot": s.bot, "price": price, "cash": round(s.cash, 2),
+                "date": utc_day, "bot": s.bot, "price": price, "cash": round(s.cash, 2),
                 "position_value": round(s.qty * price, 2), "equity": round(equity, 2),
                 "return_pct": round(report.return_pct, 4)})
-            s.last_equity_date = today
+            s.last_equity_date = utc_day
         save_state(self.state_path, s)
         return report
 
@@ -255,9 +322,6 @@ def summarize(state_dir: Path) -> str:
         lines.append(f"| {s.bot} | {s.started[:10]} | {eq:,.0f}원 | {(eq / s.budget - 1) * 100:+.2f}% | {len(t)}회 | "
                      f"{(wins / len(t) * 100 if len(t) else 0):.0f}% | {'예' if s.in_position else '아니오'} |")
     return "\n".join(lines)
-
-
-KST = timezone(timedelta(hours=9))
 
 
 def _load_states(state_dir: Path) -> list[PaperState]:
@@ -284,6 +348,8 @@ def status_text(state_dir: Path, prices: dict[str, float], markets: dict[str, st
         else:
             lines.append("보유 없음")
         lines.append(f"완료한 거래 {s.trades}회")
+        if (label := s.loss_label(datetime.now(timezone.utc))):
+            lines.append(f"🚫 {label}")
         if price is None:
             lines.append("(현재가 조회 실패: 매수가 기준으로 계산)")
     if states and states[0].last_hour:
@@ -317,6 +383,8 @@ def daily_summary(state_dir: Path, reports: list[RunReport], now: datetime, cont
             lines.append(f"지난 24시간 매도 {len(t)}회, 실현 손익 {t['pnl'].sum():+,.0f}원")
         if s is not None:
             lines.append(f"보유 중 (매수가 {s.entry_price:,.0f})" if s.in_position else "보유 없음")
+            if (label := s.loss_label(now)):
+                lines.append(f"🚫 {label}")
     if len(reports) > 1 and total_budget:
         lines.append(f"\n전체 {total:,.0f}원 ({(total / total_budget - 1) * 100:+.2f}%)")
     return "\n".join(lines)
