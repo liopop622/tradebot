@@ -114,8 +114,11 @@ def build_data(config_path: Path, state_dir: Path, prices: dict[str, float] | No
         days = max((pd.Timestamp(now) - started).total_seconds() / 86400, 0) if started is not None else 0
         expected = cfg.get("expected") or {}
 
+        loss_label = s.loss_label(now) if s is not None else None
         if s is None:
             status = "기록 없음"
+        elif loss_label:
+            status = loss_label
         elif s.in_position:
             status = "보유 중"
         elif s.pending_buy:

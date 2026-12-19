@@ -109,3 +109,82 @@ def test_breakout_uses_candle_open_and_fills_later(tmp_path):
     c.price = 119
     r = pt.run_once(datetime(2026, 1, 6, 3, 5, tzinfo=UTC))
     assert any("돌파 매수 체결" in e for e in r.events) and any("@ 118" in e for e in r.events)
+
+
+# ------------------------------------------------------------ 손실 한도 (SPEC F5)
+def limit_bot(**risk):
+    return BotConfig("L", "KRW-ETH", "day", 30_000, "ma_cross", {"short": 2, "long": 3},
+                     RiskRules(**{"position_pct": 100, "daily_loss_pct": 5, "max_loss_pct": 20, **risk}))
+
+
+def test_daily_loss_limit_blocks_buys_until_next_kst_day(tmp_path):
+    from tradebot.paper import load_state, save_state
+    d = days([100, 100, 100, 110, 120])
+    c = FakeClient(d, {}, price=100)
+    pt = PaperTrader(limit_bot(), NO_COST, c, tmp_path)
+    pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))  # 한국시간 1/6 09:05, 30,000원어치 매수 @100
+    # 같은 날 가격이 94 로 → 1,800원 손실 (예산 5% = 1,500원 초과)
+    c.price = 94
+    r = pt.run_once(datetime(2026, 1, 6, 5, 5, tzinfo=UTC))
+    assert any("일일 손실 한도" in e for e in r.events)
+    s = load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC))
+    assert s.buy_blocked_day == "2026-01-06" and s.in_position  # 보유 코인은 팔지 않음
+    # 같은 날 손절로 팔린 뒤 매수 신호가 와도 사지 않는다
+    s.qty, s.cash = 0.0, 28_200
+    s.last_bar = None
+    save_state(pt.state_path, s)
+    r = pt.run_once(datetime(2026, 1, 6, 6, 5, tzinfo=UTC))
+    assert any("매수 신호 무시" in e for e in r.events)
+    assert not any("일일 손실 한도" in e for e in r.events)  # 알림은 한 번만
+    # 한국시간 다음 날(1/7 0시 = UTC 1/6 15시) 이후엔 다시 산다
+    s = load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC))
+    s.last_bar = None
+    save_state(pt.state_path, s)
+    r = pt.run_once(datetime(2026, 1, 6, 15, 5, tzinfo=UTC))
+    assert any(e.startswith("매수") for e in r.events)
+
+
+def test_daily_loss_uses_previous_day_close_as_baseline(tmp_path):
+    from tradebot.paper import load_state
+    d = days([100, 100, 100, 110, 120])
+    c = FakeClient(d, {}, price=100)
+    pt = PaperTrader(limit_bot(), NO_COST, c, tmp_path)
+    pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))  # 매수 @100
+    c.price = 97  # 전날 3% 하락 → 한도 미달
+    r = pt.run_once(datetime(2026, 1, 6, 14, 5, tzinfo=UTC))  # 한국시간 1/6 23:05
+    assert not any("손실 한도" in e for e in r.events)
+    c.price = 94  # 다음 날 97 → 94: 하루 손실 3%뿐 (누적 6%) → 걸리지 않음
+    r = pt.run_once(datetime(2026, 1, 6, 16, 5, tzinfo=UTC))
+    assert not any("손실 한도" in e for e in r.events)
+    assert load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC)).buy_blocked_day is None
+
+
+def test_max_loss_limit_sells_and_stops_bot_for_good(tmp_path):
+    from tradebot.paper import load_state, status_text
+    d = days([100, 100, 100, 110, 120])
+    c = FakeClient(d, {}, price=100)
+    pt = PaperTrader(limit_bot(), NO_COST, c, tmp_path)
+    pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))  # 30,000원어치 매수 @100
+    c.price = 80  # 평가 24,000원 → 누적 손실 6,000원 = 20%
+    r = pt.run_once(datetime(2026, 1, 6, 1, 5, tzinfo=UTC))
+    assert any("누적 손실 한도" in e for e in r.events)
+    trades = pd.read_csv(tmp_path / "trades.csv")
+    assert trades["reason"].tolist() == ["loss_limit"]
+    s = load_state(pt.state_path, pt.bot, datetime(2026, 1, 6, tzinfo=UTC))
+    assert s.loss_stopped_at and not s.in_position and s.cash == pytest.approx(24_000)
+    # 며칠 뒤 가격이 올라 매수 신호가 와도 아무것도 하지 않는다
+    c.daily = days([100, 100, 100, 110, 120, 80, 70, 90, 130])
+    c.price = 130
+    r = pt.run_once(datetime(2026, 1, 10, 0, 5, tzinfo=UTC))
+    assert r.events == []
+    assert "누적 손실 한도로 완전 정지" in status_text(tmp_path, {"KRW-ETH": 130}, {"L": "KRW-ETH"}, "실행 중")
+
+
+def test_no_loss_limits_when_not_configured(tmp_path):
+    d = days([100, 100, 100, 110, 120])
+    c = FakeClient(d, {}, price=100)
+    pt = PaperTrader(limit_bot(daily_loss_pct=None, max_loss_pct=None), NO_COST, c, tmp_path)
+    pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))
+    c.price = 50
+    r = pt.run_once(datetime(2026, 1, 6, 1, 5, tzinfo=UTC))
+    assert r.events == []
