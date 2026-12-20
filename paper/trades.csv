@@ -1,0 +1,2 @@
+bot,entry_time,entry_price,exit_time,exit_price,qty,cost,proceeds,pnl,return_pct,fees,slippage_cost,reason
+BTC_TEST_1H,2026-12-19T16:01:59.766693+00:00,63993981.0,2026-12-20T05:06:20.248827+00:00,62831568.5,0.0007809328192912393,50000.0,49042.7,-957.3,-1.9146,49.53,49.52,dead_cross
