@@ -6,6 +6,7 @@
 
 - 정지(/stop): 새 매수를 하지 않는다. 이미 산 코인은 그대로 두고 손절·매도 신호는 계속 지킨다.
 - 전량 매도 후 정지(/sellall): 정지하면서, 다음 실행 때 보유 코인을 현재가로 모두 판다.
+  팔리기 전에 /stop 을 보내면 매도 예약만 취소되고 정지는 유지된다.
 - 재개(/resume): 정지를 푼다.
 """
 
@@ -28,7 +29,7 @@ HELP = (
     "/sellall  모든 봇 정지 + 보유 코인 전량 매도\n"
     "/resume  정지 해제\n"
     "/help  이 안내\n\n"
-    "명령은 몇 분 안에 처리됩니다 (GitHub Actions 가 5분마다 확인, 늦으면 15분 정도)."
+    "명령은 바로 처리되지 않습니다. 보통 1시간 안에 확인하고, 몇 시간 걸릴 때도 있습니다."
 )
 
 
@@ -64,14 +65,19 @@ def handle_command(text: str, control: ControlState, status_fn: Callable[[Contro
     cmd = text.strip().split()[0].split("@")[0].lower() if text.strip() else ""
     stamp = now.astimezone(timezone.utc).isoformat()
     if cmd == "/stop":
-        was = control.halted
-        control.halted, control.changed_at = True, stamp
-        return ("이미 정지 상태입니다." if was else "🛑 모든 봇을 정지했습니다.") + (
+        was, was_selling = control.halted, control.sell_all
+        # 마지막 명령이 우선: /sellall 뒤의 /stop 은 전량 매도 예약을 취소한다
+        control.halted, control.sell_all, control.changed_at = True, False, stamp
+        if was_selling:
+            head = "전량 매도 예약을 취소하고 정지만 유지합니다. (이미 팔린 코인은 되돌릴 수 없습니다)"
+        else:
+            head = "이미 정지 상태입니다." if was else "🛑 모든 봇을 정지했습니다."
+        return head + (
             "\n다음 실행부터 새 매수를 하지 않습니다. 보유 코인은 손절 규칙대로 유지합니다.\n"
             "전부 팔려면 /sellall, 다시 시작하려면 /resume")
     if cmd == "/sellall":
         control.halted, control.sell_all, control.changed_at = True, True, stamp
-        return ("🛑 모든 봇을 정지하고, 다음 실행(매시 17분쯤) 때 보유 코인을 현재가로 모두 팝니다.\n"
+        return ("🛑 모든 봇을 정지하고, 다음 실행(보통 1시간 안) 때 보유 코인을 현재가로 모두 팝니다.\n"
                 "다시 시작하려면 /resume")
     if cmd == "/resume":
         if not control.halted:

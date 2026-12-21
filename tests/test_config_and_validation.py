@@ -115,3 +115,12 @@ def test_perturbation_rounding_to_same_value_is_skipped():
     from tradebot.backtest.validation import perturbations
     assert perturbations({"hold_bars": 5}, 1.0) == []
     assert [k for k, _ in perturbations({"long": 60}, 20)] == ["long", "long"]
+
+
+@pytest.mark.parametrize("risk", [
+    {"position_pct": 300}, {"position_pct": 0}, {"stop_loss_pct": -5}, {"trailing_stop_pct": 100},
+    {"take_profit_pct": 0}, {"daily_loss_pct": -1}, {"max_loss_pct": 120},
+])
+def test_invalid_risk_values_are_rejected(risk):
+    with pytest.raises(ValueError):
+        RiskRules(**risk)

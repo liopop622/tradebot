@@ -4,10 +4,11 @@
 주기적으로(예: 매시간) run_once() 를 호출하는 구조이고, 상태·기록은 파일(state_dir)에 남긴다.
 
 한 번 실행할 때 하는 일
-1. 지난 실행 이후 끝난 1시간봉을 시간순으로 보며 손절·추적 손절을 확인한다
+1. 지난 실행 이후 끝난 1시간봉을 시간순으로 보며 손절·추적 손절·익절을 확인한다
    (진입 뒤에 시작된 캔들만 사용. 갭으로 넘어가면 그 캔들 시가에 체결).
 2. 전략 캔들(예: 일봉)이 새로 시작됐으면 확정된 캔들로 전략을 돌려, 지금 현재가로 매수·매도한다.
 3. 상태(state.json), 거래 기록(trades.csv), 하루 한 번 잔고 기록(equity.csv)을 저장한다.
+   저장은 모두 맨 끝에 한다. 중간에 오류가 나면 아무것도 남기지 않고 다음 실행이 처음부터 다시 한다.
 비상 정지 중(halted)에는 새 매수를 하지 않고, sell_all 이면 보유 코인을 현재가로 판다 (tradebot/control.py).
 손실 한도 (봇 설정 risk, SPEC F5):
 - 일일 손실 한도(daily_loss_pct): 한국시간 하루 동안 평가 금액이 예산의 N% 이상 줄면 그날은 새 매수를 하지 않는다.
@@ -105,7 +106,9 @@ def load_state(path: Path, bot: BotConfig, now: datetime) -> PaperState:
 
 def save_state(path: Path, state: PaperState) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(state), ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")  # 쓰다가 끊겨도 기존 상태 파일이 깨지지 않게
+    tmp.write_text(json.dumps(asdict(state), ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _append_csv(path: Path, fields: list[str], row: dict) -> None:
@@ -125,6 +128,7 @@ class PaperTrader:
         self.state_path = self.state_dir / f"{bot.name}.state.json"
         self.trades_path = self.state_dir / "trades.csv"
         self.equity_path = self.state_dir / "equity.csv"
+        self._new_trades: list[dict] = []  # 이번 실행에서 끝난 거래 (실행 끝에 한꺼번에 저장)
 
     # ------------------------------------------------------------ 체결
     def _buy(self, s: PaperState, raw_price: float, when: datetime, report: RunReport,
@@ -149,7 +153,7 @@ class PaperTrader:
         fee = gross * self.cost.fee_rate
         proceeds = gross - fee
         pnl = proceeds - s.cost
-        _append_csv(self.trades_path, TRADE_FIELDS, {
+        self._new_trades.append({
             "bot": s.bot, "entry_time": s.entry_time, "entry_price": round(s.entry_price, 2),
             "exit_time": _iso(when), "exit_price": round(price, 2), "qty": s.qty, "cost": round(s.cost, 2),
             "proceeds": round(proceeds, 2), "pnl": round(pnl, 2), "return_pct": round(pnl / s.cost * 100, 4),
@@ -194,10 +198,16 @@ class PaperTrader:
             if not s.in_position or t < pd.Timestamp(s.entry_time):
                 continue  # 진입 전에 시작된 캔들은 진입 전 가격이 섞여 있으므로 쓰지 않음
             stop, reason = self._stop_level(s)
+            take_pct = self.bot.risk.take_profit_pct
+            take = s.entry_price * (1 + take_pct / 100) if take_pct else None
             if stop is not None and row["open"] <= stop:
                 self._sell(s, row["open"], t.to_pydatetime(), reason, report)
-            elif stop is not None and row["low"] <= stop:
+            elif take is not None and row["open"] >= take:
+                self._sell(s, row["open"], t.to_pydatetime(), "take_profit", report)
+            elif stop is not None and row["low"] <= stop:  # 한 캔들에서 둘 다 닿으면 손절 우선 (백테스트와 같음)
                 self._sell(s, stop, (t + pd.Timedelta(hours=1)).to_pydatetime(), reason, report)
+            elif take is not None and row["high"] >= take:
+                self._sell(s, take, (t + pd.Timedelta(hours=1)).to_pydatetime(), "take_profit", report)
             else:
                 s.peak = max(s.peak, row["high"])
 
@@ -278,6 +288,7 @@ class PaperTrader:
         """halted: 비상 정지 (새 매수 안 함). sell_all: 정지 + 보유 코인 전량 매도."""
         now = now or datetime.now(timezone.utc)
         halted = halted or sell_all
+        self._new_trades = []
         s = load_state(self.state_path, self.bot, now)
         price = float(self.client.get_ticker(self.bot.market)[0]["trade_price"])
         report = RunReport(self.bot.name, price, 0.0, 0.0)
@@ -297,6 +308,8 @@ class PaperTrader:
         equity = s.cash + s.qty * price
         s.last_equity = equity
         report.equity, report.return_pct = equity, (equity / s.budget - 1) * 100
+        for trade in self._new_trades:
+            _append_csv(self.trades_path, TRADE_FIELDS, trade)
         utc_day = now.astimezone(timezone.utc).date().isoformat()
         if s.last_equity_date != utc_day:
             _append_csv(self.equity_path, EQUITY_FIELDS, {

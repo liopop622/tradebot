@@ -148,3 +148,10 @@ def test_paper_run_reads_stop_switch(tmp_path, monkeypatch):
     assert cli._paper_run(cfg, tmp_path, client=c, now=NOW) == 0
     import json
     assert json.loads((tmp_path / "T.state.json").read_text(encoding="utf-8"))["qty"] == 0  # 매수 안 함
+
+
+def test_stop_after_sellall_cancels_the_sale():
+    c = ControlState()
+    handle_command("/sellall", c, lambda _: "", NOW)
+    reply = handle_command("/stop", c, lambda _: "", NOW)
+    assert c.halted and not c.sell_all and "취소" in reply
