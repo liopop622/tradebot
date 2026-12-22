@@ -40,6 +40,17 @@ class RiskRules:
     daily_loss_pct: float | None = None  # 예: 5 -> 하루(한국시간) 손실이 예산의 5% 이상이면 그날 새 매수 중단
     max_loss_pct: float | None = None  # 예: 20 -> 누적 손실이 예산의 20%에 닿으면 그 봇은 새 매수 영구 중단
 
+    def __post_init__(self) -> None:
+        """잘못된 값(음수, 100% 초과 등)은 조용히 넘기지 않고 바로 오류로 알린다. None 은 '사용 안 함'."""
+        if not 0 < self.position_pct <= 100:
+            raise ValueError(f"position_pct 는 0보다 크고 100 이하여야 합니다: {self.position_pct}")
+        for key in ("stop_loss_pct", "trailing_stop_pct", "daily_loss_pct", "max_loss_pct"):
+            value = getattr(self, key)
+            if value is not None and not 0 < value < 100:
+                raise ValueError(f"{key} 는 0보다 크고 100보다 작아야 합니다: {value}")
+        if self.take_profit_pct is not None and not self.take_profit_pct > 0:
+            raise ValueError(f"take_profit_pct 는 0보다 커야 합니다: {self.take_profit_pct}")
+
 
 @dataclass
 class Trade:

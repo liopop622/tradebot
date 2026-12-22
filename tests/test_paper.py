@@ -251,3 +251,41 @@ def test_hourly_bot_trades_each_new_hour(tmp_path):
     assert any("dead_cross" in e for e in r.events)
     assert set(pd.read_csv(tmp_path / "trades.csv")["bot"]) == {"H"}
     assert {p.name for p in tmp_path.glob("*.state.json")} == {"H.state.json", "T.state.json"}
+
+
+def test_error_after_sell_does_not_duplicate_trade(tmp_path):
+    """매도 뒤 시세 조회가 실패하면 아무것도 저장하지 않고, 다음 실행에서 한 번만 기록한다."""
+    c = FakeClient(days([100, 100, 100, 110, 120]), {}, price=100)
+    pt = PaperTrader(bot(trailing_stop_pct=10), NO_COST, c, tmp_path)
+    pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))
+    c.hourly = {datetime(2026, 1, 6, 1, tzinfo=UTC): (100, 100, 80, 85)}
+    c.price = 85
+    ok = c.get_candles
+
+    def daily_fails(market, interval, count=200, to=None):
+        if interval == "day":
+            raise RuntimeError("network")
+        return ok(market, interval, count, to)
+
+    c.get_candles = daily_fails
+    with pytest.raises(RuntimeError):
+        pt.run_once(datetime(2026, 1, 6, 3, 5, tzinfo=UTC))
+    assert not (tmp_path / "trades.csv").exists()
+    c.get_candles = ok
+    pt.run_once(datetime(2026, 1, 6, 4, 5, tzinfo=UTC))
+    assert pd.read_csv(tmp_path / "trades.csv")["pnl"].tolist() == [pytest.approx(-3000)]
+
+
+@pytest.mark.parametrize("candle, price, reason", [
+    ((100, 107, 99, 106), 105, "take_profit"),   # 캔들 중간에 닿으면 익절가
+    ((110, 112, 109, 111), 110, "take_profit"),  # 갭 상승이면 시가
+    ((100, 107, 90, 100), 95, "stop_loss"),      # 둘 다 닿으면 손절 우선
+])
+def test_take_profit(tmp_path, candle, price, reason):
+    c = FakeClient(days([100, 100, 100, 110, 120]), {}, price=100)
+    pt = PaperTrader(bot(stop_loss_pct=5, take_profit_pct=5), NO_COST, c, tmp_path)
+    pt.run_once(datetime(2026, 1, 6, 0, 5, tzinfo=UTC))
+    c.hourly = {datetime(2026, 1, 6, 1, tzinfo=UTC): candle}
+    pt.run_once(datetime(2026, 1, 6, 3, 5, tzinfo=UTC))
+    t = pd.read_csv(tmp_path / "trades.csv").iloc[0]
+    assert t["reason"] == reason and t["exit_price"] == pytest.approx(price)
