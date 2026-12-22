@@ -83,6 +83,7 @@ class BacktestResult:
     prices: pd.Series  # 같은 구간 종가 (단순 보유 비교용)
     interval: str = "day"
     params: dict = field(default_factory=dict)
+    held_at_open: pd.Series | None = None  # 캔들마다 시가의 매매 판단 직후 보유 여부 (모의 거래와 비교용)
 
 
 def run_backtest(
@@ -114,6 +115,7 @@ def run_backtest(
     entry_bar = -1
     entry_at_open = False  # 시가에 체결됐으면 그 캔들의 고가·저가는 모두 진입 뒤에 나온 것
     equity = []
+    held = []
 
     def buy(i: int, raw_price: float) -> None:
         nonlocal cash, open_trade, entry_bar, entry_at_open
@@ -167,6 +169,8 @@ def run_backtest(
                 elif h[i] >= sig.price:
                     buy(i, max(sig.price, o[i]))
 
+        held.append(open_trade is not None)
+
         # 3) 이번 캔들 안에서 손절/익절 (진입 캔들 포함)
         if open_trade is not None:
             _check_risk(i, o, h, l, c, open_trade, risk, sell,
@@ -185,7 +189,8 @@ def run_backtest(
         equity[-1] = cash
 
     eq = pd.Series(equity, index=times[first:], name="equity")
-    return BacktestResult(trades, eq, float(initial_capital), candles["close"].iloc[first:], interval, dict(strategy.params))
+    return BacktestResult(trades, eq, float(initial_capital), candles["close"].iloc[first:], interval, dict(strategy.params),
+                          pd.Series(held, index=times[first:], name="held"))
 
 
 def _check_risk(i, o, h, l, c, trade: Trade, risk: RiskRules, sell, *, mode: str) -> None:

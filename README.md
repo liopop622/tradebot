@@ -60,6 +60,7 @@ tradebot/
   backtest/validation.py  파라미터 안정성, 워크포워드
   bots/config.py          봇 설정 (YAML)
   paper.py                모의 거래 (가상 잔고, 매시간 실행)
+  compare.py              모의 거래와 백테스트의 날짜별 판단 비교
   telegram.py, control.py 텔레그램 알림, 명령, 비상 정지 스위치
   dashboard.py            현황 페이지 데이터(data.json) 만들기
 dashboard/index.html      현황 페이지 (GitHub Pages)
@@ -89,6 +90,15 @@ GitHub 에서 돌리기: Actions 탭 → backtest → Run workflow (PC 필요 �
 ```bash
 python -m tradebot paper run --config config/paper.yaml --state-dir state/paper   # 로컬에서 한 번 실행
 python -m tradebot paper summary --state-dir state/paper
+```
+
+### 백테스트와 판단 비교 (모의 거래 합격 기준)
+
+모의 거래가 백테스트와 같은 날 같은 판단(보유/미보유)을 했는지 비교합니다. 일봉 봇만 비교하고, 수익성을 확인하는 기능은 아닙니다.
+GitHub Actions 탭 → compare → Run workflow 로 돌리거나, 로컬에서 실행합니다.
+
+```bash
+python -m tradebot paper compare --config config/paper.yaml --state-dir state/paper
 ```
 
 ### 텔레그램 알림·비상 정지
