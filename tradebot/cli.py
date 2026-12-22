@@ -5,6 +5,7 @@
     python -m tradebot backtest --config config/bots.yaml --start 2021-01-01 [--bot A] [--validate]
     python -m tradebot backtest --csv data/candles/KRW-BTC_day.csv --strategy volatility_breakout --param k=0.5
     python -m tradebot paper run --config config/paper.yaml --state-dir state/paper
+    python -m tradebot paper compare --config config/paper.yaml --state-dir state/paper
     python -m tradebot telegram poll --config config/paper.yaml --state-dir state/paper
     python -m tradebot notify "보낼 문장"
 """
@@ -73,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     sl.add_argument("--every", type=float, default=3.0, help="측정 간격 (초)")
 
     pp = sub.add_parser("paper", help="모의 거래 (실제 주문 없음)")
-    pp.add_argument("action", choices=["run", "summary"])
+    pp.add_argument("action", choices=["run", "summary", "compare"])
     pp.add_argument("--config", type=Path, default=Path("config/paper.yaml"))
     pp.add_argument("--state-dir", type=Path, default=Path("state/paper"))
 
@@ -140,6 +141,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "paper":
         from tradebot.paper import summarize
         code = 0
+        if args.action == "compare":
+            from tradebot.compare import compare_all
+            text, ok = compare_all(load_config(args.config), args.state_dir, UpbitClient())
+            print(text)
+            return 0 if ok else EXIT_FAILED_CRITERIA
         if args.action == "run":
             cfg = load_config(args.config)
             if cfg.mode != "paper":
