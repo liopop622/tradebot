@@ -41,8 +41,8 @@ jobs:
     outputs:
       bots: ${{ steps.list.outputs.bots }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -66,14 +66,14 @@ jobs:
       matrix:
         bot: ${{ fromJson(needs.plan.outputs.bots) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
       - name: 캔들 캐시 불러오기
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: data/candles
           key: candles-${{ matrix.bot }}-${{ inputs.interval || 'cfg' }}-${{ github.run_id }}
@@ -123,7 +123,7 @@ jobs:
             fi
           } | tee result.md
           cat result.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: backtest-result-${{ matrix.bot }}
           path: result.md

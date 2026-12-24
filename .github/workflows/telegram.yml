@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           if [ -n "$TELEGRAM_BOT_TOKEN" ]; then echo "on=true" >> "$GITHUB_OUTPUT"; else echo "TELEGRAM_BOT_TOKEN 없음: 건너뜀"; fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         if: steps.check.outputs.on == 'true'
       - name: 기록 브랜치 준비
         if: steps.check.outputs.on == 'true'
@@ -41,7 +41,7 @@ jobs:
           else
             git worktree add -q --orphan -b paper-state state
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         if: steps.check.outputs.on == 'true'
         with:
           python-version: "3.11"

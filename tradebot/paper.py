@@ -390,7 +390,7 @@ def daily_summary(state_dir: Path, reports: list[RunReport], now: datetime, cont
         if len(rows) >= 2:
             prev = float(rows["equity"].iloc[-2])
             lines.append(f"어제 대비 {r.equity - prev:+,.0f}원 ({(r.equity / prev - 1) * 100:+.2f}%)")
-        t = trades[(trades["bot"] == r.bot) & (pd.to_datetime(trades["exit_time"], utc=True) > since)] \
+        t = trades[(trades["bot"] == r.bot) & (pd.to_datetime(trades["exit_time"], utc=True, format="ISO8601") > since)] \
             if not trades.empty else trades
         if len(t):
             lines.append(f"지난 24시간 매도 {len(t)}회, 실현 손익 {t['pnl'].sum():+,.0f}원")
