@@ -10,7 +10,7 @@
   "fees": 0.0,
   "slippage_cost": 0.0,
   "peak": 0.0,
-  "last_hour": "2026-12-24T10:00:00+00:00",
+  "last_hour": "2026-12-24T17:00:00+00:00",
   "last_bar": "2026-12-24T00:00:00+00:00",
   "last_equity_date": "2026-12-24",
   "bars_held": 0,
@@ -18,7 +18,7 @@
   "pending_buy": null,
   "pending_until": null,
   "last_equity": 100000.0,
-  "day": "2026-12-24",
+  "day": "2026-12-25",
   "day_start_equity": 100000.0,
   "buy_blocked_day": null,
   "loss_stopped_at": null
