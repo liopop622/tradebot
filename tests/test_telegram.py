@@ -7,7 +7,7 @@ from tradebot import cli
 from tradebot.backtest import CostModel, Criteria
 from tradebot.bots.config import AppConfig
 from tradebot.control import ControlState, handle_command, load_control, poll_commands, save_control
-from tradebot.paper import PaperTrader, status_text, summary_due
+from tradebot.paper import PaperTrader, RunReport, daily_summary, status_text, summary_due
 from tradebot.telegram import Telegram
 
 from tests.test_paper import NO_COST, FakeClient, bot, days
@@ -155,3 +155,14 @@ def test_stop_after_sellall_cancels_the_sale():
     handle_command("/sellall", c, lambda _: "", NOW)
     reply = handle_command("/stop", c, lambda _: "", NOW)
     assert c.halted and not c.sell_all and "취소" in reply
+
+
+def test_daily_summary_reads_mixed_time_formats(tmp_path):
+    # 손절 체결 시각(정시)에는 소수점 초가 없고, 신호 체결 시각에는 있다
+    (tmp_path / "trades.csv").write_text(
+        "bot,exit_time,pnl\n"
+        "T,2026-12-20T05:06:20.248827+00:00,-957.3\n"
+        "T,2026-12-23T00:00:00+00:00,2511.74\n", encoding="utf-8")
+    now = datetime(2026, 12, 23, 2, 26, tzinfo=timezone.utc)
+    text = daily_summary(tmp_path, [RunReport("T", 100.0, 101_554.44, 1.55)], now, "정상")
+    assert "지난 24시간 매도 1회, 실현 손익 +2,512원" in text
